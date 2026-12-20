@@ -323,7 +323,7 @@ export function StepVideoStudio({
                 )}
                 HTML 생성 / 새로고침
               </button>
-              {htmlPreviewUrl && (
+              {htmlPreviewUrl ? (
                 <a
                   href={htmlPreviewUrl}
                   target="_blank"
@@ -332,7 +332,22 @@ export function StepVideoStudio({
                 >
                   새 탭 <ExternalLink className="h-3.5 w-3.5" />
                 </a>
-              )}
+              ) : previewHtmlDoc ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = URL.createObjectURL(
+                      new Blob([previewHtmlDoc], {
+                        type: "text/html;charset=utf-8",
+                      })
+                    );
+                    window.open(url, "_blank", "noopener,noreferrer");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  새 탭 <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
             </div>
           </div>
 

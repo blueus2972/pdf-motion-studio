@@ -244,19 +244,22 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
       position: relative;
       width: 100vw;
       height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       overflow: hidden;
+      background: #0b0f17;
     }
 
     .stage {
-      position: relative;
+      position: absolute;
+      left: 50%;
+      top: 50%;
       width: var(--stage-w);
+      min-width: var(--stage-w);
       height: var(--stage-h);
+      min-height: var(--stage-h);
       background: var(--bg);
       overflow: hidden;
       transform-origin: center center;
+      transform: translate(-50%, -50%) scale(1);
       box-shadow: 0 30px 90px rgba(0, 0, 0, 0.45);
     }
 
@@ -298,14 +301,15 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
     /* Top Header inside stage */
     .stage-header {
       position: absolute;
-      top: 48px;
-      left: 72px;
-      right: 72px;
+      top: 38px;
+      left: 68px;
+      right: 68px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 24px;
       z-index: 20;
-      font-size: 24px;
+      font-size: 22px;
       font-weight: 700;
       color: var(--muted);
     }
@@ -313,16 +317,26 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
       display: inline-flex;
       align-items: center;
       gap: 12px;
+      max-width: 56%;
       padding: 10px 24px;
       border-radius: 999px;
       background: var(--surface);
       border: 2px solid color-mix(in srgb, var(--text) 10%, transparent);
       box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
       color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .badge-pill span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .badge-dot {
       width: 12px;
       height: 12px;
+      flex-shrink: 0;
       border-radius: 999px;
       background: var(--accent);
     }
@@ -330,48 +344,62 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
     /* Scene Layer */
     .scene-container {
       position: absolute;
-      inset: 140px 72px 150px 72px;
+      top: 126px;
+      left: 68px;
+      right: 68px;
+      bottom: 186px;
       display: flex;
       align-items: center;
       justify-content: center;
       z-index: 10;
+      overflow: hidden;
     }
 
     .scene-card {
       width: 100%;
       height: 100%;
       display: grid;
-      gap: 56px;
+      gap: ${isPortrait ? "36px" : "52px"};
       align-items: center;
+      overflow: hidden;
     }
 
     .layout-split-right {
-      grid-template-columns: ${isPortrait ? "1fr" : "1.08fr 0.92fr"};
-      grid-template-rows: ${isPortrait ? "auto 1fr" : "1fr"};
+      grid-template-columns: ${isPortrait ? "1fr" : "1.06fr 0.94fr"};
+      grid-template-rows: ${isPortrait ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)"};
     }
     .layout-split-left {
-      grid-template-columns: ${isPortrait ? "1fr" : "0.92fr 1.08fr"};
-      grid-template-rows: ${isPortrait ? "1fr auto" : "1fr"};
+      grid-template-columns: ${isPortrait ? "1fr" : "0.94fr 1.06fr"};
+      grid-template-rows: ${isPortrait ? "minmax(0, 1fr) auto" : "minmax(0, 1fr)"};
     }
     .layout-hero-bottom {
       grid-template-columns: 1fr;
-      grid-template-rows: 1.1fr 0.9fr;
-      gap: 36px;
+      grid-template-rows: minmax(0, 1fr) auto;
+      gap: 28px;
     }
     .layout-quote-center {
       grid-template-columns: 1fr;
+      grid-template-rows: minmax(0, 1fr);
       text-align: center;
       justify-items: center;
     }
     .layout-bullet-card {
       grid-template-columns: ${isPortrait ? "1fr" : "1fr 0.9fr"};
+      grid-template-rows: ${isPortrait ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)"};
     }
 
     .text-col {
       display: flex;
       flex-direction: column;
-      gap: 28px;
+      gap: 22px;
       justify-content: center;
+      min-width: 0;
+      min-height: 0;
+    }
+    .layout-hero-bottom .text-col {
+      align-items: center;
+      text-align: center;
+      gap: 14px;
     }
     .layout-quote-center .text-col {
       align-items: center;
@@ -383,26 +411,30 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
       align-items: center;
       gap: 10px;
       width: fit-content;
-      padding: 10px 22px;
+      padding: 8px 20px;
       border-radius: 999px;
       background: var(--accent-soft);
       color: var(--accent);
-      font-size: 26px;
+      font-size: 24px;
       font-weight: 800;
       letter-spacing: -0.01em;
+      white-space: nowrap;
     }
 
     .scene-headline {
       font-family: var(--font-heading);
-      font-size: ${isPortrait ? "78px" : "84px"};
+      font-size: ${isPortrait ? "68px" : "74px"};
       line-height: 1.24;
       font-weight: 900;
       letter-spacing: -0.025em;
       color: var(--text);
       word-break: keep-all;
     }
+    .layout-hero-bottom .scene-headline {
+      font-size: ${isPortrait ? "62px" : "60px"};
+    }
     .layout-quote-center .scene-headline {
-      font-size: ${isPortrait ? "86px" : "96px"};
+      font-size: ${isPortrait ? "76px" : "86px"};
     }
 
     .hl-word {
@@ -435,11 +467,11 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
       background: var(--surface);
       border: 2px solid color-mix(in srgb, var(--text) 10%, transparent);
       border-left: 10px solid var(--accent);
-      border-radius: 26px;
-      padding: 32px 38px;
+      border-radius: 24px;
+      padding: 26px 32px;
       box-shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
-      font-size: ${isPortrait ? "34px" : "34px"};
-      line-height: 1.55;
+      font-size: ${isPortrait ? "30px" : "30px"};
+      line-height: 1.5;
       color: var(--muted);
       font-weight: 600;
       word-break: keep-all;
@@ -449,12 +481,13 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
       position: relative;
       width: 100%;
       height: 100%;
-      min-height: ${isPortrait ? "640px" : "580px"};
-      border-radius: 36px;
+      min-height: 0;
+      max-height: 100%;
+      border-radius: 32px;
       overflow: hidden;
       background: var(--surface);
       border: 3px solid color-mix(in srgb, var(--text) 10%, transparent);
-      box-shadow: 0 28px 60px rgba(15, 23, 42, 0.12);
+      box-shadow: 0 24px 54px rgba(15, 23, 42, 0.12);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -463,7 +496,8 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
     .visual-img {
       width: 100%;
       height: 100%;
-      object-fit: cover;
+      object-fit: contain;
+      background: var(--surface);
       will-change: transform;
     }
 
@@ -500,22 +534,22 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
     /* Bottom Subtitle & Progress inside stage */
     .stage-footer {
       position: absolute;
-      left: 72px;
-      right: 72px;
-      bottom: 44px;
+      left: 68px;
+      right: 68px;
+      bottom: 36px;
       z-index: 25;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 14px;
     }
 
     .caption-bar {
       background: color-mix(in srgb, var(--text) 88%, transparent);
       color: #ffffff;
       border-radius: 20px;
-      padding: 18px 32px;
-      font-size: ${isPortrait ? "34px" : "30px"};
-      line-height: 1.45;
+      padding: 16px 32px;
+      font-size: ${isPortrait ? "32px" : "28px"};
+      line-height: 1.42;
       font-weight: 600;
       text-align: center;
       word-break: keep-all;
@@ -540,43 +574,49 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
     .controls-overlay {
       position: fixed;
       left: 50%;
-      bottom: 18px;
+      bottom: 10px;
       transform: translateX(-50%);
       z-index: 50;
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 8px 14px;
+      gap: 8px;
+      padding: 6px 12px;
       border-radius: 999px;
-      background: rgba(15, 23, 42, 0.88);
+      background: rgba(15, 23, 42, 0.86);
       backdrop-filter: blur(10px);
       color: #f8fafc;
-      font-size: 13px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-      max-width: calc(100vw - 24px);
+      font-size: 12px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+      width: min(460px, calc(100vw - 16px));
+      opacity: 0.92;
+      transition: opacity 0.2s ease;
     }
+    .controls-overlay:hover { opacity: 1; }
     .ctrl-btn {
       border: none;
-      background: rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.16);
       color: #fff;
       border-radius: 999px;
-      padding: 6px 12px;
-      font-size: 12px;
+      padding: 5px 11px;
+      font-size: 11px;
       font-weight: 700;
       cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
-    .ctrl-btn:hover { background: rgba(255, 255, 255, 0.24); }
+    .ctrl-btn:hover { background: rgba(255, 255, 255, 0.28); }
     .ctrl-range {
-      width: 180px;
+      flex: 1;
+      min-width: 48px;
       accent-color: var(--accent);
       cursor: pointer;
     }
     .ctrl-time {
       font-variant-numeric: tabular-nums;
-      font-size: 12px;
+      font-size: 11px;
       color: #cbd5e1;
-      min-width: 82px;
-      text-align: center;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     /* Start Gate for iOS/Mobile Audio Unlock */
@@ -706,7 +746,7 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const scale = Math.min(vw / DATA.stageW, vh / DATA.stageH);
-      stageEl.style.transform = "scale(" + scale + ")";
+      stageEl.style.transform = "translate(-50%, -50%) scale(" + scale.toFixed(6) + ")";
     }
     window.addEventListener("resize", fitStage);
     fitStage();
