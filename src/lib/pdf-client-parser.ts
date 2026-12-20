@@ -4,9 +4,10 @@ import type { ChapterItem, PdfPageData } from "@/types/studio";
 import {
   buildChaptersFromPages,
   cleanLine,
-  extractOrderedPageText,
+  extractOrderedPageWithMetrics,
   stripRepeatedHeadersFooters,
   type OutlineEntry,
+  type PageWithMetrics,
 } from "@/lib/chapter-builder";
 
 export async function parsePdfInBrowser(file: File): Promise<{
@@ -25,21 +26,28 @@ export async function parsePdfInBrowser(file: File): Promise<{
 
   const doc = await loadingTask.promise;
   const pageCount = doc.numPages;
-  const pages: PdfPageData[] = [];
+  const pagesWithMetrics: PageWithMetrics[] = [];
 
   for (let i = 1; i <= pageCount; i++) {
     const page = await doc.getPage(i);
     const viewport = page.getViewport({ scale: 1 });
     const textContent = await page.getTextContent();
-    const text = extractOrderedPageText(textContent.items, viewport.height);
-    pages.push({
+    const { text, lines } = extractOrderedPageWithMetrics(
+      textContent.items,
+      viewport.height
+    );
+    pagesWithMetrics.push({
       pageNumber: i,
       text,
       charCount: text.length,
+      lines,
     });
   }
 
-  const cleanedPages = stripRepeatedHeadersFooters(pages);
+  const cleanedWithMetrics = stripRepeatedHeadersFooters(pagesWithMetrics);
+  const cleanedPages: PdfPageData[] = cleanedWithMetrics.map(
+    ({ pageNumber, text, charCount }) => ({ pageNumber, text, charCount })
+  );
 
   const outlineEntries: OutlineEntry[] = [];
   try {
@@ -70,7 +78,7 @@ export async function parsePdfInBrowser(file: File): Promise<{
     // Fallback to heuristics
   }
 
-  const chapters = buildChaptersFromPages(cleanedPages, outlineEntries);
+  const chapters = buildChaptersFromPages(cleanedWithMetrics, outlineEntries);
   await doc.destroy();
   return { pageCount, pages: cleanedPages, chapters };
 }

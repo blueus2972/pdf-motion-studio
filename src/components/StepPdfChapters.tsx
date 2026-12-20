@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useMemo } from "react";
+import { useState, useRef, useMemo, useEffect } from "react";
 import {
   FileText,
   Upload,
@@ -17,6 +17,11 @@ import {
   LayoutGrid,
   List,
   Check,
+  KeyRound,
+  Zap,
+  ExternalLink,
+  RefreshCw,
+  CheckCircle2,
 } from "lucide-react";
 import type { ChapterItem, StudioProject } from "@/types/studio";
 import {
@@ -25,11 +30,22 @@ import {
 } from "@/lib/prompts";
 import { parsePdfInBrowser } from "@/lib/pdf-client-parser";
 import {
+  buildChaptersFromPages,
   joinPagesText,
   parseImportedChaptersFlexible,
   summarizeText,
 } from "@/lib/chapter-builder";
 import { idbSaveProject } from "@/lib/browser-store";
+import {
+  clearAiKeySettings,
+  DEFAULT_AI_KEY_SETTINGS,
+  GEMINI_MODELS,
+  loadAiKeySettings,
+  saveAiKeySettings,
+  UPSTAGE_MODELS,
+  type AiKeySettings,
+  type AiProvider,
+} from "@/lib/ai-keys";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
 
 interface StepPdfChaptersProps {
@@ -58,12 +74,107 @@ export function StepPdfChapters({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
+  const [aiTab, setAiTab] = useState<"api" | "prompt">("api");
   const [promptMode, setPromptMode] = useState<"attach-pdf" | "with-text">(
     "attach-pdf"
   );
   const [aiJsonText, setAiJsonText] = useState("");
   const [importingAi, setImportingAi] = useState(false);
+
+  // BYOK API Key Settings (browser localStorage only)
+  const [keySettings, setKeySettings] = useState<AiKeySettings>(
+    DEFAULT_AI_KEY_SETTINGS
+  );
+  const [showKeyEditor, setShowKeyEditor] = useState(false);
+  const [keySavedToast, setKeySavedToast] = useState(false);
+  const [autoClassifying, setAutoClassifying] = useState(false);
+
+  useEffect(() => {
+    setKeySettings(loadAiKeySettings());
+  }, []);
+
+  function updateKeySettings(patch: Partial<AiKeySettings>) {
+    const next = { ...keySettings, ...patch };
+    setKeySettings(next);
+    saveAiKeySettings(next);
+  }
+
+  function handleSaveKeysExplicit() {
+    saveAiKeySettings(keySettings);
+    setKeySavedToast(true);
+    setTimeout(() => setKeySavedToast(false), 1800);
+  }
+
+  function handleClearKeys() {
+    clearAiKeySettings();
+    setKeySettings({ ...DEFAULT_AI_KEY_SETTINGS });
+  }
+
+  async function handleAutoClassifyWithApi() {
+    const provider: AiProvider = keySettings.activeProvider;
+    const apiKey =
+      provider === "upstage" ? keySettings.upstageKey : keySettings.geminiKey;
+    const model =
+      provider === "upstage"
+        ? keySettings.upstageModel
+        : keySettings.geminiModel;
+
+    if (!apiKey.trim()) {
+      setShowKeyEditor(true);
+      setError(
+        `${
+          provider === "upstage" ? "Upstage" : "Gemini"
+        } API 키를 먼저 입력하고 저장해 주세요.`
+      );
+      return;
+    }
+
+    setError(null);
+    setStatusNotice(null);
+    setAutoClassifying(true);
+    try {
+      const res = await fetch("/api/ai/classify-chapters", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider,
+          apiKey: apiKey.trim(),
+          model,
+          filename: project.sourcePdf?.filename || project.name,
+          pages: project.pages,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI 자동 분류 실패");
+
+      const chapters: ChapterItem[] = data.chapters || [];
+      await updateChapters(chapters);
+      setFocusedChapterId(chapters[0]?.id || null);
+      setStatusNotice(
+        `${
+          provider === "upstage" ? "Upstage" : "Gemini"
+        } (${data.model})로 ${chapters.length}개 주제를 자동 분류했습니다!`
+      );
+      setShowAiPanel(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "AI 자동 분류 오류");
+    } finally {
+      setAutoClassifying(false);
+    }
+  }
+
+  async function handleReRunAutoToc() {
+    if (project.pages.length === 0) return;
+    setError(null);
+    const chapters = buildChaptersFromPages(project.pages, []);
+    await updateChapters(chapters);
+    setFocusedChapterId(chapters[0]?.id || null);
+    setStatusNotice(
+      `PDF 목차·제목 규칙으로 ${chapters.length}개 주제를 다시 정리했습니다.`
+    );
+  }
   const [focusedChapterId, setFocusedChapterId] = useState<string | null>(
     project.activeChapterId || project.chapters[0]?.id || null
   );
@@ -530,9 +641,15 @@ export function StepPdfChapters({
             {error}
           </div>
         )}
+        {statusNotice && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {statusNotice}
+          </div>
+        )}
       </div>
 
-      {/* 2. AI Smart Chapter Grouping Card (Front & Center) */}
+      {/* 2. AI Smart Chapter Grouping Card (3 Methods: Auto TOC / BYOK API / Free Prompt) */}
       {project.pages.length > 0 && (
         <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -542,106 +659,384 @@ export function StepPdfChapters({
               </div>
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  AI로 실제 내용대로 대단원 · 주제 정확히 분류하기 (추천)
+                  챕터 정밀 분류 도구 · AI API 원클릭(Gemini / Upstage) &amp; 무료 프롬프트
                 </h3>
                 <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                  8~10쪽처럼 여러 쪽에 걸친 같은 내용이 쪼개져 보인다면, 아래
-                  프롬프트를 Claude/Gemini에 넣고 받은 JSON을 붙여넣으세요.
-                  대단원별 주제 타일이 정확하게 재구성됩니다.
+                  기본 목차 자동 분석 외에도, 본인{" "}
+                  <strong>Gemini / Upstage API 키</strong>로 원클릭 자동 분류하거나
+                  API 비용 없이 <strong>프롬프트 복사 → JSON 붙여넣기</strong>로
+                  대단원별 주제를 세밀하게 나눌 수 있습니다.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowAiPanel((v) => !v)}
-              className={`rounded-xl px-4 py-2 text-xs font-bold shadow-xs transition cursor-pointer ${
-                showAiPanel
-                  ? "bg-white text-slate-700 ring-1 ring-slate-200"
-                  : "bg-indigo-600 text-white hover:bg-indigo-700"
-              }`}
-            >
-              {showAiPanel ? "접기" : "AI 챕터 분류 프롬프트 열기"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleReRunAutoToc()}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                title="AI 없이 PDF 목차·제목 규칙으로 다시 분류합니다"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> 목차 자동 재분석
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAiPanel((v) => !v)}
+                className={`rounded-xl px-4 py-2 text-xs font-bold shadow-xs transition cursor-pointer ${
+                  showAiPanel
+                    ? "bg-white text-slate-700 ring-1 ring-slate-200"
+                    : "bg-indigo-600 text-white hover:bg-indigo-700"
+                }`}
+              >
+                {showAiPanel ? "접기" : "AI 분류 도구 열기"}
+              </button>
+            </div>
           </div>
 
           {showAiPanel && (
             <div className="mt-4 space-y-4">
-              {/* Mode switcher: Attach PDF vs Include Text */}
-              <div className="flex flex-wrap items-center gap-2">
+              {/* Top Mode Switcher: BYOK API vs Free Prompt */}
+              <div className="flex flex-wrap gap-2 border-b border-indigo-200/70 pb-3">
                 <button
                   type="button"
-                  onClick={() => setPromptMode("attach-pdf")}
-                  className={`rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
-                    promptMode === "attach-pdf"
-                      ? "bg-slate-900 text-white"
+                  onClick={() => setAiTab("api")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                    aiTab === "api"
+                      ? "bg-indigo-600 text-white shadow-xs"
                       : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
                   }`}
                 >
-                  방법 ① Claude/Gemini에 PDF 직접 첨부용 (가장 정확 · 추천)
+                  <Zap className="h-3.5 w-3.5" />
+                  방법 A · API 키로 앱 안에서 원클릭 자동 분류 (Gemini / Upstage)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPromptMode("with-text")}
-                  className={`rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
-                    promptMode === "with-text"
-                      ? "bg-slate-900 text-white"
+                  onClick={() => setAiTab("prompt")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                    aiTab === "prompt"
+                      ? "bg-slate-900 text-white shadow-xs"
                       : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
                   }`}
                 >
-                  방법 ② PDF 추출 텍스트 포함 프롬프트 (복붙만 할 때)
+                  <Sparkles className="h-3.5 w-3.5" />
+                  방법 B · API 없이 프롬프트 복사 · JSON 붙여넣기 (무료)
                 </button>
               </div>
 
-              <CopyPromptCard
-                title={
-                  promptMode === "attach-pdf"
-                    ? "PDF 직접 첨부용 대단원·주제 분류 프롬프트"
-                    : "추출 텍스트 기반 대단원·주제 분류 프롬프트"
-                }
-                badge={promptMode === "attach-pdf" ? "가장 정확" : "텍스트 포함"}
-                subtitle={
-                  promptMode === "attach-pdf"
-                    ? "Claude나 Gemini 채팅창에 원본 PDF 파일을 첨부하고 이 프롬프트를 그대로 붙여넣으세요."
-                    : "PDF 첨부 없이 이 프롬프트만 Claude/Gemini에 붙여넣고 JSON을 받아 오세요."
-                }
-                prompt={
-                  promptMode === "attach-pdf"
-                    ? buildChapterStructurePdfAttachPrompt(project)
-                    : buildChapterStructurePrompt(project)
-                }
-              />
+              {/* TAB A: BYOK API Auto-Classification (Gemini / Upstage) */}
+              {aiTab === "api" && (
+                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                  {/* Provider Selector Cards */}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateKeySettings({ activeProvider: "gemini" })
+                      }
+                      className={`flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition cursor-pointer ${
+                        keySettings.activeProvider === "gemini"
+                          ? "border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-100"
+                          : "border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-extrabold text-slate-900">
+                          Google Gemini API
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          {keySettings.geminiModel}
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          keySettings.geminiKey
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {keySettings.geminiKey ? "키 등록됨" : "미등록"}
+                      </span>
+                    </button>
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-                <label className="block text-xs font-bold text-slate-800">
-                  Claude / Gemini가 만들어 준 대단원·주제 JSON 붙여넣기
-                </label>
-                <textarea
-                  value={aiJsonText}
-                  onChange={(e) => setAiJsonText(e.target.value)}
-                  rows={6}
-                  placeholder='{"chapters": [{"group": "I·II 개요와 방향", "title": "핵심 용어", "audience": "모두", "startPage": 8, "endPage": 10, "summary": "...", "keyPoints": ["..."]}]}'
-                  className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50/40 p-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
-                />
-                <div className="mt-3 flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-500">
-                    적용 시 각 주제의 `startPage~endPage`에 맞는 PDF 원문이
-                    자동으로 연결됩니다.
-                  </span>
-                  <button
-                    type="button"
-                    disabled={importingAi || !aiJsonText.trim()}
-                    onClick={handleImportAiChapters}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                  >
-                    {importingAi ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
-                    대단원 · 주제 타일로 적용하기
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateKeySettings({ activeProvider: "upstage" })
+                      }
+                      className={`flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition cursor-pointer ${
+                        keySettings.activeProvider === "upstage"
+                          ? "border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-100"
+                          : "border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-extrabold text-slate-900">
+                          Upstage Solar API (업스테이지)
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          {keySettings.upstageModel}
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          keySettings.upstageKey
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {keySettings.upstageKey ? "키 등록됨" : "미등록"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Action Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowKeyEditor((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {showKeyEditor
+                        ? "API 키 설정 접기"
+                        : "Gemini / Upstage API 키 등록 · 변경"}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={autoClassifying}
+                      onClick={() => void handleAutoClassifyWithApi()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {autoClassifying ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          {keySettings.activeProvider === "upstage"
+                            ? "Upstage Solar"
+                            : "Google Gemini"}
+                          로 분류하는 중...
+                        </>
+                      ) : (
+                        <>
+                          <Zap className="h-3.5 w-3.5" />
+                          {keySettings.activeProvider === "upstage"
+                            ? "Upstage Solar"
+                            : "Google Gemini"}
+                          로 대단원 · 주제 자동 분류 실행
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Key Editor (LocalStorage only) */}
+                  {(showKeyEditor ||
+                    (keySettings.activeProvider === "gemini" &&
+                      !keySettings.geminiKey) ||
+                    (keySettings.activeProvider === "upstage" &&
+                      !keySettings.upstageKey)) && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] font-medium text-slate-600">
+                          🔒 입력한 API 키는{" "}
+                          <strong>내 브라우저(localStorage)에만 저장</strong>되며
+                          서버 DB나 GitHub에는 절대 저장되지 않습니다.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleClearKeys}
+                          className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          저장된 키 모두 삭제
+                        </button>
+                      </div>
+
+                      <div className="grid gap-4 md:grid-cols-2">
+                        {/* Gemini Key */}
+                        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5">
+                          <div className="flex items-center justify-between">
+                            <label className="text-xs font-bold text-slate-800">
+                              Google Gemini API 키
+                            </label>
+                            <a
+                              href="https://aistudio.google.com/apikey"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 hover:underline"
+                            >
+                              키 발급 <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                          <input
+                            type="password"
+                            value={keySettings.geminiKey}
+                            onChange={(e) =>
+                              updateKeySettings({ geminiKey: e.target.value })
+                            }
+                            placeholder="AIza..."
+                            className="w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs"
+                          />
+                          <select
+                            value={keySettings.geminiModel}
+                            onChange={(e) =>
+                              updateKeySettings({ geminiModel: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            {GEMINI_MODELS.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Upstage Key */}
+                        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5">
+                          <div className="flex items-center justify-between">
+                            <label className="text-xs font-bold text-slate-800">
+                              Upstage API 키 (업스테이지)
+                            </label>
+                            <a
+                              href="https://console.upstage.ai/api-keys"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 hover:underline"
+                            >
+                              키 발급 <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                          <input
+                            type="password"
+                            value={keySettings.upstageKey}
+                            onChange={(e) =>
+                              updateKeySettings({ upstageKey: e.target.value })
+                            }
+                            placeholder="up_..."
+                            className="w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs"
+                          />
+                          <select
+                            value={keySettings.upstageModel}
+                            onChange={(e) =>
+                              updateKeySettings({
+                                upstageModel: e.target.value,
+                              })
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            {UPSTAGE_MODELS.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={handleSaveKeysExplicit}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
+                            keySavedToast
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-900 text-white hover:bg-slate-800"
+                          }`}
+                        >
+                          {keySavedToast ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" /> 브라우저에 저장됨
+                            </>
+                          ) : (
+                            "API 키 저장 확인"
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
+
+              {/* TAB B: Free Prompt Copy + JSON Paste */}
+              {aiTab === "prompt" && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPromptMode("attach-pdf")}
+                      className={`rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                        promptMode === "attach-pdf"
+                          ? "bg-slate-900 text-white"
+                          : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      ① Claude/Gemini에 PDF 직접 첨부용 (가장 정확 · 추천)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPromptMode("with-text")}
+                      className={`rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                        promptMode === "with-text"
+                          ? "bg-slate-900 text-white"
+                          : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      ② PDF 추출 텍스트 포함 프롬프트 (복붙만 할 때)
+                    </button>
+                  </div>
+
+                  <CopyPromptCard
+                    title={
+                      promptMode === "attach-pdf"
+                        ? "PDF 직접 첨부용 대단원·주제 분류 프롬프트"
+                        : "추출 텍스트 기반 대단원·주제 분류 프롬프트"
+                    }
+                    badge={
+                      promptMode === "attach-pdf" ? "가장 정확" : "텍스트 포함"
+                    }
+                    subtitle={
+                      promptMode === "attach-pdf"
+                        ? "Claude나 Gemini 채팅창에 원본 PDF 파일을 첨부하고 이 프롬프트를 그대로 붙여넣으세요."
+                        : "PDF 첨부 없이 이 프롬프트만 Claude/Gemini에 붙여넣고 JSON을 받아 오세요."
+                    }
+                    prompt={
+                      promptMode === "attach-pdf"
+                        ? buildChapterStructurePdfAttachPrompt(project)
+                        : buildChapterStructurePrompt(project)
+                    }
+                  />
+
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                    <label className="block text-xs font-bold text-slate-800">
+                      Claude / Gemini가 만들어 준 대단원·주제 JSON 붙여넣기
+                    </label>
+                    <textarea
+                      value={aiJsonText}
+                      onChange={(e) => setAiJsonText(e.target.value)}
+                      rows={6}
+                      placeholder='{"chapters": [{"group": "I·II 개요와 방향", "title": "핵심 용어", "audience": "모두", "startPage": 8, "endPage": 10, "summary": "...", "keyPoints": ["..."]}]}'
+                      className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50/40 p-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    />
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500">
+                        적용 시 각 주제의 `startPage~endPage`에 맞는 PDF 원문이
+                        자동으로 연결됩니다.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={importingAi || !aiJsonText.trim()}
+                        onClick={handleImportAiChapters}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        {importingAi ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        대단원 · 주제 타일로 적용하기
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
