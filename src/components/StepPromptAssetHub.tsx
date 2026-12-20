@@ -637,7 +637,24 @@ export function StepPromptAssetHub({
                 ]}
               />
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) {
+                    void handleUploadAsset({
+                      file: f,
+                      category: "voice",
+                    });
+                  }
+                }}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+              >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Mic className="h-4 w-4 text-indigo-600" />
@@ -705,7 +722,7 @@ export function StepPromptAssetHub({
                     <span className="mt-1 text-xs font-semibold text-slate-600">
                       {uploadingKey === "voice:global"
                         ? "업로드 및 길이 측정 중..."
-                        : "음성 파일(MP3/WAV/M4A) 업로드"}
+                        : "음성 파일(MP3/WAV/M4A) 드래그 또는 클릭 업로드"}
                     </span>
                   </label>
                 )}
@@ -728,7 +745,24 @@ export function StepPromptAssetHub({
                 ]}
               />
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) {
+                    void handleUploadAsset({
+                      file: f,
+                      category: "bgm",
+                    });
+                  }
+                }}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+              >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Music className="h-4 w-4 text-amber-600" />
@@ -807,7 +841,7 @@ export function StepPromptAssetHub({
                     <span className="mt-1 text-xs font-semibold text-slate-600">
                       {uploadingKey === "bgm:global"
                         ? "업로드 중..."
-                        : "배경음악(MP3/WAV) 업로드 (선택)"}
+                        : "배경음악(MP3/WAV) 드래그 또는 클릭 업로드 (선택)"}
                     </span>
                   </label>
                 )}
