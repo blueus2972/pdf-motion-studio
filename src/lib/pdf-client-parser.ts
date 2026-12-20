@@ -4,6 +4,8 @@ import type { ChapterItem, PdfPageData } from "@/types/studio";
 import {
   buildChaptersFromPages,
   cleanLine,
+  extractOrderedPageText,
+  stripRepeatedHeadersFooters,
   type OutlineEntry,
 } from "@/lib/chapter-builder";
 
@@ -27,45 +29,17 @@ export async function parsePdfInBrowser(file: File): Promise<{
 
   for (let i = 1; i <= pageCount; i++) {
     const page = await doc.getPage(i);
+    const viewport = page.getViewport({ scale: 1 });
     const textContent = await page.getTextContent();
-    const lines: string[] = [];
-    let currentLine = "";
-    let lastY: number | null = null;
-
-    for (const rawItem of textContent.items) {
-      if (!("str" in rawItem)) continue;
-      const item = rawItem as {
-        str: string;
-        hasEOL?: boolean;
-        transform?: number[];
-      };
-      const y = Array.isArray(item.transform) ? item.transform[5] : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
-        if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = item.str;
-      } else {
-        currentLine +=
-          currentLine && !currentLine.endsWith(" ") && !item.str.startsWith(" ")
-            ? ` ${item.str}`
-            : item.str;
-      }
-      if (item.hasEOL) {
-        if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = "";
-        lastY = null;
-      } else {
-        lastY = y;
-      }
-    }
-    if (currentLine.trim()) lines.push(currentLine.trim());
-
-    const text = lines.join("\n").trim();
+    const text = extractOrderedPageText(textContent.items, viewport.height);
     pages.push({
       pageNumber: i,
       text,
       charCount: text.length,
     });
   }
+
+  const cleanedPages = stripRepeatedHeadersFooters(pages);
 
   const outlineEntries: OutlineEntry[] = [];
   try {
@@ -96,7 +70,7 @@ export async function parsePdfInBrowser(file: File): Promise<{
     // Fallback to heuristics
   }
 
-  const chapters = buildChaptersFromPages(pages, outlineEntries);
+  const chapters = buildChaptersFromPages(cleanedPages, outlineEntries);
   await doc.destroy();
-  return { pageCount, pages, chapters };
+  return { pageCount, pages: cleanedPages, chapters };
 }

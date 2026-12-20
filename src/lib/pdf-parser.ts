@@ -1,10 +1,11 @@
-import crypto from "node:crypto";
 import type { ChapterItem, PdfPageData } from "@/types/studio";
 import { extractJsonFromText } from "@/lib/json-utils";
 import {
   buildChaptersFromPages,
   cleanLine,
-  joinPagesText,
+  extractOrderedPageText,
+  parseImportedChaptersFlexible,
+  stripRepeatedHeadersFooters,
   type OutlineEntry,
 } from "@/lib/chapter-builder";
 
@@ -38,45 +39,17 @@ export async function parsePdfBuffer(buffer: Buffer): Promise<{
 
   for (let i = 1; i <= pageCount; i++) {
     const page = await doc.getPage(i);
+    const viewport = page.getViewport({ scale: 1 });
     const textContent = await page.getTextContent();
-    const lines: string[] = [];
-    let currentLine = "";
-    let lastY: number | null = null;
-
-    for (const rawItem of textContent.items) {
-      if (!("str" in rawItem)) continue;
-      const item = rawItem as {
-        str: string;
-        hasEOL?: boolean;
-        transform?: number[];
-      };
-      const y = Array.isArray(item.transform) ? item.transform[5] : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
-        if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = item.str;
-      } else {
-        currentLine +=
-          currentLine && !currentLine.endsWith(" ") && !item.str.startsWith(" ")
-            ? ` ${item.str}`
-            : item.str;
-      }
-      if (item.hasEOL) {
-        if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = "";
-        lastY = null;
-      } else {
-        lastY = y;
-      }
-    }
-    if (currentLine.trim()) lines.push(currentLine.trim());
-
-    const text = lines.join("\n").trim();
+    const text = extractOrderedPageText(textContent.items, viewport.height);
     pages.push({
       pageNumber: i,
       text,
       charCount: text.length,
     });
   }
+
+  const cleanedPages = stripRepeatedHeadersFooters(pages);
 
   const outlineEntries: OutlineEntry[] = [];
   try {
@@ -107,64 +80,14 @@ export async function parsePdfBuffer(buffer: Buffer): Promise<{
     // Fallback to heuristics
   }
 
-  const chapters = buildChaptersFromPages(pages, outlineEntries);
+  const chapters = buildChaptersFromPages(cleanedPages, outlineEntries);
   await doc.destroy();
-  return { pageCount, pages, chapters };
+  return { pageCount, pages: cleanedPages, chapters };
 }
 
 export function parseImportedChapters(
   rawInput: string,
   pages: PdfPageData[]
 ): ChapterItem[] {
-  const parsed = extractJsonFromText(rawInput) as
-    | { chapters?: Array<Record<string, unknown>> }
-    | Array<Record<string, unknown>>;
-
-  const list = Array.isArray(parsed)
-    ? parsed
-    : Array.isArray(parsed?.chapters)
-    ? parsed.chapters
-    : [];
-
-  if (list.length === 0) {
-    throw new Error("chapters 배열이 비어 있습니다.");
-  }
-
-  const maxPage = Math.max(1, pages.length);
-
-  return list.map((item, idx) => {
-    const startPage = Math.min(
-      maxPage,
-      Math.max(1, Number(item.startPage ?? item.start_page ?? 1) || 1)
-    );
-    const endPage = Math.min(
-      maxPage,
-      Math.max(
-        startPage,
-        Number(item.endPage ?? item.end_page ?? startPage) || startPage
-      )
-    );
-    const rawText =
-      typeof item.rawText === "string" && item.rawText.trim()
-        ? item.rawText.trim()
-        : joinPagesText(pages, startPage, endPage);
-
-    const keyPoints = Array.isArray(item.keyPoints ?? item.key_points)
-      ? ((item.keyPoints ?? item.key_points) as unknown[])
-          .map((k) => String(k).trim())
-          .filter(Boolean)
-      : [];
-
-    return {
-      id: `ch_ai_${idx + 1}_${crypto.randomBytes(2).toString("hex")}`,
-      title: String(item.title || `챕터 ${idx + 1}`).trim(),
-      startPage,
-      endPage,
-      summary: String(item.summary || "").trim(),
-      keyPoints,
-      rawText,
-      selected: Boolean(item.selected ?? idx === 0),
-      source: "ai-import",
-    };
-  });
+  return parseImportedChaptersFlexible(rawInput, pages);
 }

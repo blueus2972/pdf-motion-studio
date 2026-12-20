@@ -32,38 +32,72 @@ function getFontInfo(project: StudioProject) {
   );
 }
 
+const CHAPTER_JSON_RULES = [
+  "## 분류 핵심 규칙 (매우 중요)",
+  "1) **내용 흐름 기준 묶기**: 같은 주제·개념이 여러 쪽에 이어지는 경우(예: 8~10쪽 '핵심 용어 정의') 절대 쪽마다 쪼개지 말고 하나의 주제(`startPage: 8, endPage: 10`)로 묶어 줘.",
+  "2) **대단원(group) 계층화**: 자료의 큰 목차·파트(예: 'I·II 개요와 방향', 'III 도입편: 안전하고 체계적인 도입', 'IV 활용편: 학교급별 전·중·후')를 `group` 필드에 일관되게 적어 줘.",
+  "3) **표지·간지·머리말 제외**: 표지, 목차 페이지, 파트 간지(제목만 있는 구분 페이지)는 별도 챕터로 넣지 말고, 페이지 하단 꼬리말이나 쪽번호를 제목으로 쓰지 마.",
+  "4) **정확한 PDF 쪽 번호**: `startPage`, `endPage`는 반드시 PDF 파일 기준 실제 페이지 번호(1부터 시작)로 정확히 적어 줘.",
+  "5) **영상 1편 단위**: 각 항목은 1분 내외 영상 한 편으로 만들기 좋은 분량(보통 1~4쪽)으로 깔끔하게 나눠 줘.",
+  "6) **추천 대상(audience)**: 내용에 맞춰 '모두', '교사', '학생', '학부모', '관리자' 중 가장 알맞은 대상을 적어 줘.",
+  "",
+  "## 출력 형식 (반드시 아래 JSON 코드블록만 출력 — 앱에 바로 붙여넣기 함)",
+  "```json",
+  "{",
+  '  "chapters": [',
+  "    {",
+  '      "group": "I·II 개요와 방향",',
+  '      "title": "추진 배경과 구성",',
+  '      "audience": "교사",',
+  '      "startPage": 6,',
+  '      "endPage": 7,',
+  '      "summary": "가이드라인의 개발 배경과 전체 구성 흐름을 안내합니다.",',
+  '      "keyPoints": ["핵심 포인트 1", "핵심 포인트 2"]',
+  "    },",
+  "    {",
+  '      "group": "I·II 개요와 방향",',
+  '      "title": "핵심 용어",',
+  '      "audience": "모두",',
+  '      "startPage": 8,',
+  '      "endPage": 10,',
+  '      "summary": "AI, 에듀테크, 생성형 AI 등 공교육 현장의 핵심 용어 12가지를 정리합니다.",',
+  '      "keyPoints": ["범용 AI와 교육용 AI 구분", "생성형 AI와 할루시네이션", "고영향 AI와 교사 개입 원칙"]',
+  "    }",
+  "  ]",
+  "}",
+  "```",
+];
+
+export function buildChapterStructurePdfAttachPrompt(
+  project: StudioProject
+): string {
+  return [
+    "너는 교육·정보 PDF 자료를 주제별 모션 그래픽 영상 시리즈로 기획하는 전문 편집자야.",
+    `함께 첨부한 PDF 파일(${project.sourcePdf?.filename || project.name}, 총 ${project.pages.length || "?"}쪽)의 목차와 전체 페이지를 직접 읽고, 영상으로 만들기 좋은 **대단원별 주제 목록**으로 완벽하게 분류해 줘.`,
+    "",
+    ...CHAPTER_JSON_RULES,
+  ].join("\n");
+}
+
 export function buildChapterStructurePrompt(project: StudioProject): string {
+  const maxPerPage = project.pages.length > 50 ? 220 : 360;
   const previewPages = project.pages
     .map((p) => {
-      const snippet = p.text.replace(/\s+/g, " ").slice(0, 260);
-      return `- ${p.pageNumber}쪽: ${snippet || "(텍스트 적음/이미지 위주 페이지)"}`;
+      const snippet = p.text.replace(/\s+/g, " ").slice(0, maxPerPage);
+      return `[${p.pageNumber}쪽] ${snippet || "(표지/간지 또는 이미지 위주 페이지)"}`;
     })
     .join("\n");
 
   return [
-    "너는 교육·정보 자료 PDF를 짧은 모션 그래픽 영상 시리즈로 기획하는 편집자야.",
+    "너는 교육·정보 PDF 자료를 주제별 모션 그래픽 영상 시리즈로 기획하는 전문 편집자야.",
     `자료명: ${project.sourcePdf?.filename || project.name} (총 ${project.pages.length}쪽)`,
     "",
-    "아래 페이지별 미리보기를 바탕으로 전체 자료를 영상화하기 좋은 챕터(4~12개)로 묶어 정리해 줘.",
-    "주의: 원문에 없는 쪽수나 내용을 지어내지 말고, 각 챕터의 실제 페이지 범위(startPage~endPage)를 정확히 적어 줘.",
+    "아래 페이지별 텍스트를 분석해, 전체 자료를 **대단원별 주제 목록**으로 깔끔하게 분류해 줘.",
     "",
-    "반드시 아래 JSON 형식만 코드블록으로 출력해 줘(앱에 바로 붙여넣어 가져올 예정):",
-    "```json",
-    "{",
-    '  "chapters": [',
-    "    {",
-    '      "title": "챕터 제목 (20자 내외)",',
-    '      "startPage": 1,',
-    '      "endPage": 3,',
-    '      "summary": "이 챕터의 핵심 내용을 1~2문장으로 요약",',
-    '      "keyPoints": ["핵심 포인트 1", "핵심 포인트 2", "핵심 포인트 3"]',
-    "    }",
-    "  ]",
-    "}",
-    "```",
+    ...CHAPTER_JSON_RULES,
     "",
     "=== 페이지별 텍스트 미리보기 ===",
-    previewPages.slice(0, 12000),
+    previewPages.slice(0, 28000),
   ].join("\n");
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useMemo } from "react";
 import {
   FileText,
   Upload,
@@ -12,12 +12,23 @@ import {
   BookOpen,
   AlertCircle,
   Loader2,
+  Search,
+  Merge,
+  LayoutGrid,
+  List,
+  Check,
 } from "lucide-react";
 import type { ChapterItem, StudioProject } from "@/types/studio";
-import { buildChapterStructurePrompt } from "@/lib/prompts";
+import {
+  buildChapterStructurePdfAttachPrompt,
+  buildChapterStructurePrompt,
+} from "@/lib/prompts";
 import { parsePdfInBrowser } from "@/lib/pdf-client-parser";
-import { extractJsonFromText } from "@/lib/json-utils";
-import { joinPagesText } from "@/lib/chapter-builder";
+import {
+  joinPagesText,
+  parseImportedChaptersFlexible,
+  summarizeText,
+} from "@/lib/chapter-builder";
 import { idbSaveProject } from "@/lib/browser-store";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
 
@@ -32,6 +43,10 @@ interface StepPdfChaptersProps {
   onNext: () => void;
 }
 
+function formatPageRange(startPage: number, endPage: number): string {
+  return startPage === endPage ? `${startPage}쪽` : `${startPage}~${endPage}쪽`;
+}
+
 export function StepPdfChapters({
   runtimeMode,
   project,
@@ -43,18 +58,23 @@ export function StepPdfChapters({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showAiImport, setShowAiImport] = useState(false);
+  const [showAiPanel, setShowAiPanel] = useState(false);
+  const [promptMode, setPromptMode] = useState<"attach-pdf" | "with-text">(
+    "attach-pdf"
+  );
   const [aiJsonText, setAiJsonText] = useState("");
   const [importingAi, setImportingAi] = useState(false);
-  const [expandedChapterId, setExpandedChapterId] = useState<string | null>(
-    project.chapters[0]?.id || null
+  const [focusedChapterId, setFocusedChapterId] = useState<string | null>(
+    project.activeChapterId || project.chapters[0]?.id || null
   );
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [audienceFilter, setAudienceFilter] = useState<string>("전체");
+  const [searchQuery, setSearchQuery] = useState("");
 
   async function handlePdfUpload(file: File) {
     setError(null);
     setUploading(true);
     try {
-      // Parse PDF directly in the browser first (instant, private, and supports large PDFs on Vercel)
       try {
         const parsed = await parsePdfInBrowser(file);
         if (isWebMode) {
@@ -104,7 +124,7 @@ export function StepPdfChapters({
             },
           });
           onProjectChange(saved);
-          setExpandedChapterId(saved.chapters[0]?.id || null);
+          setFocusedChapterId(saved.chapters[0]?.id || null);
           return;
         }
 
@@ -123,7 +143,7 @@ export function StepPdfChapters({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "PDF 저장 실패");
         onProjectChange(data.project);
-        setExpandedChapterId(data.project.chapters[0]?.id || null);
+        setFocusedChapterId(data.project.chapters[0]?.id || null);
         return;
       } catch (clientErr) {
         if (isWebMode) throw clientErr;
@@ -139,7 +159,7 @@ export function StepPdfChapters({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "PDF 업로드 실패");
       onProjectChange(data.project);
-      setExpandedChapterId(data.project.chapters[0]?.id || null);
+      setFocusedChapterId(data.project.chapters[0]?.id || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "PDF 처리 오류");
     } finally {
@@ -153,51 +173,10 @@ export function StepPdfChapters({
     setImportingAi(true);
     try {
       if (isWebMode) {
-        const parsed = extractJsonFromText(aiJsonText) as
-          | { chapters?: Array<Record<string, unknown>> }
-          | Array<Record<string, unknown>>;
-        const list = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray(parsed?.chapters)
-          ? parsed.chapters
-          : [];
-        if (list.length === 0) {
-          throw new Error("chapters 배열이 비어 있습니다.");
-        }
-        const maxPage = Math.max(1, project.pages.length);
-        const chapters: ChapterItem[] = list.map((item, idx) => {
-          const startPage = Math.min(
-            maxPage,
-            Math.max(1, Number(item.startPage ?? item.start_page ?? 1) || 1)
-          );
-          const endPage = Math.min(
-            maxPage,
-            Math.max(
-              startPage,
-              Number(item.endPage ?? item.end_page ?? startPage) || startPage
-            )
-          );
-          const rawText =
-            typeof item.rawText === "string" && item.rawText.trim()
-              ? item.rawText.trim()
-              : joinPagesText(project.pages, startPage, endPage);
-          const keyPoints = Array.isArray(item.keyPoints ?? item.key_points)
-            ? ((item.keyPoints ?? item.key_points) as unknown[])
-                .map((k) => String(k).trim())
-                .filter(Boolean)
-            : [];
-          return {
-            id: `ch_ai_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`,
-            title: String(item.title || `챕터 ${idx + 1}`).trim(),
-            startPage,
-            endPage,
-            summary: String(item.summary || "").trim(),
-            keyPoints,
-            rawText,
-            selected: Boolean(item.selected ?? idx === 0),
-            source: "ai-import",
-          };
-        });
+        const chapters = parseImportedChaptersFlexible(
+          aiJsonText,
+          project.pages
+        );
         const nextEpisodes = { ...project.episodes };
         for (const ch of chapters) {
           if (!nextEpisodes[ch.id]) {
@@ -222,8 +201,9 @@ export function StepPdfChapters({
           episodes: nextEpisodes,
         });
         onProjectChange(saved);
+        setFocusedChapterId(saved.chapters[0]?.id || null);
         setAiJsonText("");
-        setShowAiImport(false);
+        setShowAiPanel(false);
         return;
       }
 
@@ -235,8 +215,9 @@ export function StepPdfChapters({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "JSON 가져오기 실패");
       onProjectChange(data.project);
+      setFocusedChapterId(data.project.chapters[0]?.id || null);
       setAiJsonText("");
-      setShowAiImport(false);
+      setShowAiPanel(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "JSON 가져오기 오류");
     } finally {
@@ -308,14 +289,49 @@ export function StepPdfChapters({
         const ep = Math.max(sp, Number(updated.endPage) || sp);
         updated.startPage = sp;
         updated.endPage = Math.min(project.pages.length, ep);
-        updated.rawText = project.pages
-          .filter((p) => p.pageNumber >= sp && p.pageNumber <= updated.endPage)
-          .map((p) => `[p.${p.pageNumber}]\n${p.text}`)
-          .join("\n\n");
+        updated.rawText = joinPagesText(
+          project.pages,
+          updated.startPage,
+          updated.endPage
+        );
       }
       return updated;
     });
     void updateChapters(next);
+  }
+
+  function handleMergeWithNext(id: string) {
+    const idx = project.chapters.findIndex((c) => c.id === id);
+    if (idx < 0 || idx >= project.chapters.length - 1) return;
+    const curr = project.chapters[idx];
+    const nextCh = project.chapters[idx + 1];
+
+    const startPage = Math.min(curr.startPage, nextCh.startPage);
+    const endPage = Math.max(curr.endPage, nextCh.endPage);
+    const rawText =
+      project.pages.length > 0
+        ? joinPagesText(project.pages, startPage, endPage)
+        : [curr.rawText, nextCh.rawText].filter(Boolean).join("\n\n");
+    const autoSum = summarizeText(rawText);
+
+    const merged: ChapterItem = {
+      ...curr,
+      startPage,
+      endPage,
+      rawText,
+      summary: curr.summary || autoSum.summary,
+      keyPoints:
+        curr.keyPoints.length >= 2 ? curr.keyPoints : autoSum.keyPoints,
+      selected: curr.selected || nextCh.selected,
+    };
+
+    const nextChapters = [
+      ...project.chapters.slice(0, idx),
+      merged,
+      ...project.chapters.slice(idx + 2),
+    ];
+    void updateChapters(nextChapters);
+    setFocusedChapterId(merged.id);
   }
 
   function handleAddManualChapter() {
@@ -323,52 +339,117 @@ export function StepPdfChapters({
     const id = `ch_manual_${Date.now().toString(36)}`;
     const newCh: ChapterItem = {
       id,
-      title: `새 챕터 ${project.chapters.length + 1}`,
+      group: "직접 추가",
+      title: `새 주제 ${project.chapters.length + 1}`,
+      audience: "모두",
       startPage: 1,
       endPage: Math.min(2, maxPage),
       summary: "영상으로 만들 핵심 내용을 적어 주세요.",
       keyPoints: [],
       rawText:
         project.pages.length > 0
-          ? project.pages
-              .slice(0, 2)
-              .map((p) => `[p.${p.pageNumber}]\n${p.text}`)
-              .join("\n\n")
+          ? joinPagesText(project.pages, 1, Math.min(2, maxPage))
           : "",
       selected: true,
       source: "manual",
     };
     void updateChapters([...project.chapters, newCh]);
-    setExpandedChapterId(id);
+    setFocusedChapterId(id);
   }
 
   function handleDeleteChapter(id: string) {
-    void updateChapters(project.chapters.filter((c) => c.id !== id));
+    const next = project.chapters.filter((c) => c.id !== id);
+    void updateChapters(next);
+    if (focusedChapterId === id) {
+      setFocusedChapterId(next[0]?.id || null);
+    }
   }
+
+  // Indexing & Filtering
+  const indexedChapters = useMemo(
+    () => project.chapters.map((ch, i) => ({ ch, num: i + 1 })),
+    [project.chapters]
+  );
+
+  const audienceOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const ch of project.chapters) {
+      if (ch.audience?.trim()) set.add(ch.audience.trim());
+    }
+    return ["전체", ...Array.from(set)];
+  }, [project.chapters]);
+
+  const filteredChapters = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return indexedChapters.filter(({ ch }) => {
+      if (audienceFilter !== "전체" && (ch.audience || "모두") !== audienceFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        ch.title.toLowerCase().includes(q) ||
+        (ch.group || "").toLowerCase().includes(q) ||
+        ch.summary.toLowerCase().includes(q) ||
+        ch.rawText.toLowerCase().includes(q)
+      );
+    });
+  }, [indexedChapters, audienceFilter, searchQuery]);
+
+  // Group chapters while preserving order
+  const groupedSections = useMemo(() => {
+    const groups: Array<{
+      groupName: string;
+      items: Array<{ ch: ChapterItem; num: number }>;
+    }> = [];
+    const map = new Map<
+      string,
+      { groupName: string; items: Array<{ ch: ChapterItem; num: number }> }
+    >();
+
+    for (const entry of filteredChapters) {
+      const gName = entry.ch.group?.trim() || "전체 주제";
+      let bucket = map.get(gName);
+      if (!bucket) {
+        bucket = { groupName: gName, items: [] };
+        map.set(gName, bucket);
+        groups.push(bucket);
+      }
+      bucket.items.push(entry);
+    }
+    return groups;
+  }, [filteredChapters]);
+
+  const focusedChapter =
+    project.chapters.find((c) => c.id === focusedChapterId) ||
+    project.chapters[0] ||
+    null;
+  const focusedIdx = focusedChapter
+    ? project.chapters.findIndex((c) => c.id === focusedChapter.id)
+    : -1;
 
   const selectedCount = project.chapters.filter((c) => c.selected).length;
 
   return (
     <div className="space-y-6">
-      {/* PDF Upload Zone */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      {/* 1. PDF Upload Zone */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              1. PDF 자료 업로드 및 챕터 자동 분해
+              1. PDF 자료 업로드 및 대단원 · 주제 분류
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              PDF를 올리면 목차와 페이지 텍스트를 로컬에서 즉시 추출해 챕터별로
-              나눕니다. 그중 영상으로 만들 챕터만 골라 작업할 수 있습니다.
+            <p className="mt-0.5 text-xs text-slate-600">
+              PDF를 올린 뒤, AI 분류 프롬프트로 대단원·연속 쪽수를 한 번에
+              정리하거나 아래 주제 카드를 직접 선택·병합할 수 있습니다.
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleAddManualChapter}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              <Plus className="h-4 w-4" /> 직접 챕터 추가
+              <Plus className="h-3.5 w-3.5" /> 주제 직접 추가
             </button>
           </div>
         </div>
@@ -385,7 +466,9 @@ export function StepPdfChapters({
             }
           }}
           onClick={() => fileInputRef.current?.click()}
-          className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/70 px-6 py-8 text-center transition hover:border-indigo-400 hover:bg-indigo-50/30"
+          className={`mt-4 flex cursor-pointer items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/70 px-5 transition hover:border-indigo-400 hover:bg-indigo-50/30 ${
+            project.sourcePdf ? "py-4" : "flex-col py-9 text-center"
+          }`}
         >
           <input
             ref={fileInputRef}
@@ -395,28 +478,35 @@ export function StepPdfChapters({
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) void handlePdfUpload(f);
+              e.target.value = "";
             }}
           />
           {uploading ? (
-            <div className="flex flex-col items-center gap-2 text-indigo-700">
-              <Loader2 className="h-8 w-8 animate-spin" />
+            <div className="flex items-center gap-2.5 text-indigo-700">
+              <Loader2 className="h-5 w-5 animate-spin" />
               <p className="text-sm font-semibold">
-                PDF 페이지를 분석하고 챕터를 구성하는 중...
+                PDF 페이지를 분석하고 텍스트를 정리하는 중...
               </p>
             </div>
           ) : project.sourcePdf ? (
-            <div className="flex flex-col items-center gap-1.5">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-700">
-                <FileText className="h-6 w-6" />
+            <div className="flex w-full flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-900">
+                    {project.sourcePdf.filename}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    총 {project.sourcePdf.pageCount}쪽 ·{" "}
+                    {(project.sourcePdf.size / 1024 / 1024).toFixed(2)} MB
+                  </p>
+                </div>
               </div>
-              <p className="text-sm font-bold text-slate-900">
-                {project.sourcePdf.filename}
-              </p>
-              <p className="text-xs text-slate-500">
-                총 {project.sourcePdf.pageCount}쪽 ·{" "}
-                {(project.sourcePdf.size / 1024 / 1024).toFixed(2)} MB · 새 PDF를
-                올려 교체하려면 클릭하거나 드래그하세요
-              </p>
+              <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600">
+                클릭 또는 드래그해 PDF 교체
+              </span>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2">
@@ -427,8 +517,8 @@ export function StepPdfChapters({
                 PDF 파일을 이곳에 끌어다 놓거나 클릭해서 선택하세요
               </p>
               <p className="text-xs text-slate-500">
-                모든 분석은 내 PC에서 실행되며 외부로 전송되지 않습니다 (HWP는
-                PDF로 저장 후 업로드)
+                브라우저에서 직접 분석하므로 대용량 PDF도 제한 없이 처리됩니다
+                (HWP는 PDF로 저장 후 업로드)
               </p>
             </div>
           )}
@@ -442,65 +532,113 @@ export function StepPdfChapters({
         )}
       </div>
 
-      {/* Optional AI Chapter Refinement Round-Trip */}
+      {/* 2. AI Smart Chapter Grouping Card (Front & Center) */}
       {project.pages.length > 0 && (
-        <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-5">
+        <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
-                <Sparkles className="h-4 w-4" />
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
+                <Sparkles className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  더 깔끔한 챕터 정리가 필요하신가요? (Claude · Gemini 왕복 가져오기)
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  AI로 실제 내용대로 대단원 · 주제 정확히 분류하기 (추천)
                 </h3>
-                <p className="mt-0.5 text-xs text-slate-600">
-                  목차가 없거나 복잡한 PDF는 아래 프롬프트를 복사해 Claude/Gemini에
-                  붙여넣고, 받은 JSON을 그대로 붙여넣으면 챕터 카드가 자동 재구성됩니다.
+                <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+                  8~10쪽처럼 여러 쪽에 걸친 같은 내용이 쪼개져 보인다면, 아래
+                  프롬프트를 Claude/Gemini에 넣고 받은 JSON을 붙여넣으세요.
+                  대단원별 주제 타일이 정확하게 재구성됩니다.
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setShowAiImport((v) => !v)}
-              className="rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-xs ring-1 ring-indigo-200 hover:bg-indigo-50 cursor-pointer"
+              onClick={() => setShowAiPanel((v) => !v)}
+              className={`rounded-xl px-4 py-2 text-xs font-bold shadow-xs transition cursor-pointer ${
+                showAiPanel
+                  ? "bg-white text-slate-700 ring-1 ring-slate-200"
+                  : "bg-indigo-600 text-white hover:bg-indigo-700"
+              }`}
             >
-              {showAiImport ? "접기" : "프롬프트 복사 & JSON 가져오기"}
+              {showAiPanel ? "접기" : "AI 챕터 분류 프롬프트 열기"}
             </button>
           </div>
 
-          {showAiImport && (
+          {showAiPanel && (
             <div className="mt-4 space-y-4">
+              {/* Mode switcher: Attach PDF vs Include Text */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPromptMode("attach-pdf")}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                    promptMode === "attach-pdf"
+                      ? "bg-slate-900 text-white"
+                      : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  방법 ① Claude/Gemini에 PDF 직접 첨부용 (가장 정확 · 추천)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPromptMode("with-text")}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                    promptMode === "with-text"
+                      ? "bg-slate-900 text-white"
+                      : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  방법 ② PDF 추출 텍스트 포함 프롬프트 (복붙만 할 때)
+                </button>
+              </div>
+
               <CopyPromptCard
-                title="PDF 챕터 구조화 프롬프트"
-                badge="1단계 선택"
-                subtitle="복사해서 Claude나 Gemini에 붙여넣고 JSON 응답을 받아 오세요."
-                prompt={buildChapterStructurePrompt(project)}
+                title={
+                  promptMode === "attach-pdf"
+                    ? "PDF 직접 첨부용 대단원·주제 분류 프롬프트"
+                    : "추출 텍스트 기반 대단원·주제 분류 프롬프트"
+                }
+                badge={promptMode === "attach-pdf" ? "가장 정확" : "텍스트 포함"}
+                subtitle={
+                  promptMode === "attach-pdf"
+                    ? "Claude나 Gemini 채팅창에 원본 PDF 파일을 첨부하고 이 프롬프트를 그대로 붙여넣으세요."
+                    : "PDF 첨부 없이 이 프롬프트만 Claude/Gemini에 붙여넣고 JSON을 받아 오세요."
+                }
+                prompt={
+                  promptMode === "attach-pdf"
+                    ? buildChapterStructurePdfAttachPrompt(project)
+                    : buildChapterStructurePrompt(project)
+                }
               />
-              <div className="rounded-2xl border border-slate-200 bg-white p-4">
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
                 <label className="block text-xs font-bold text-slate-800">
-                  Claude / Gemini가 반환한 챕터 JSON 붙여넣기
+                  Claude / Gemini가 만들어 준 대단원·주제 JSON 붙여넣기
                 </label>
                 <textarea
                   value={aiJsonText}
                   onChange={(e) => setAiJsonText(e.target.value)}
                   rows={6}
-                  placeholder='{"chapters": [{"title": "...", "startPage": 1, "endPage": 3, "summary": "...", "keyPoints": ["..."]}]}'
-                  className="mt-2 w-full rounded-xl border border-slate-200 p-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                  placeholder='{"chapters": [{"group": "I·II 개요와 방향", "title": "핵심 용어", "audience": "모두", "startPage": 8, "endPage": 10, "summary": "...", "keyPoints": ["..."]}]}'
+                  className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50/40 p-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
                 />
-                <div className="mt-3 flex justify-end">
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    적용 시 각 주제의 `startPage~endPage`에 맞는 PDF 원문이
+                    자동으로 연결됩니다.
+                  </span>
                   <button
                     type="button"
                     disabled={importingAi || !aiJsonText.trim()}
                     onClick={handleImportAiChapters}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                   >
                     {importingAi ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Sparkles className="h-3.5 w-3.5" />
                     )}
-                    챕터 목록으로 적용하기
+                    대단원 · 주제 타일로 적용하기
                   </button>
                 </div>
               </div>
@@ -509,211 +647,440 @@ export function StepPdfChapters({
         </div>
       )}
 
-      {/* Chapter Cards */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 3. Grouped Topic Tile Grid (Screenshot 6 Style!) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs space-y-5">
+        {/* Top Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-slate-600" />
-            <h3 className="text-sm font-bold text-slate-900">
-              정리된 챕터 목록 ({project.chapters.length}개 · 영상 제작 선택{" "}
-              <span className="text-indigo-600">{selectedCount}개</span>)
+            <BookOpen className="h-4 w-4 text-slate-700" />
+            <h3 className="text-sm font-extrabold text-slate-900">
+              주제 목록 ({project.chapters.length}개 · 영상 제작 선택{" "}
+              <span className="text-rose-600">{selectedCount}개</span>)
             </h3>
           </div>
-          {project.chapters.length > 0 && (
-            <button
-              type="button"
-              onClick={onNext}
-              disabled={selectedCount === 0}
-              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-            >
-              선택한 {selectedCount}개 챕터로 기획 시작 →
-            </button>
-          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setViewMode("grid")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                  viewMode === "grid"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-500"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" /> 대단원 타일
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                  viewMode === "list"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-500"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" /> 목록 보기
+              </button>
+            </div>
+
+            {project.chapters.length > 0 && (
+              <button
+                type="button"
+                onClick={onNext}
+                disabled={selectedCount === 0}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+              >
+                선택한 {selectedCount}개 주제로 기획 시작 →
+              </button>
+            )}
+          </div>
         </div>
 
-        {project.chapters.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white/70 p-10 text-center text-sm text-slate-500">
-            아직 등록된 챕터가 없습니다. 위에서 PDF 파일을 올리거나 &lsquo;직접 챕터
-            추가&rsquo;를 눌러 시작하세요.
-          </div>
-        ) : (
-          <div className="grid gap-3">
-            {project.chapters.map((chapter, idx) => {
-              const isExpanded = expandedChapterId === chapter.id;
-              return (
-                <div
-                  key={chapter.id}
-                  className={`rounded-2xl border transition ${
-                    chapter.selected
-                      ? "border-indigo-400 bg-white shadow-xs ring-2 ring-indigo-100"
-                      : "border-slate-200 bg-white/80"
+        {/* Audience Filter & Search */}
+        {project.chapters.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {audienceOptions.map((aud) => (
+                <button
+                  key={aud}
+                  type="button"
+                  onClick={() => setAudienceFilter(aud)}
+                  className={`rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                    audienceFilter === aud
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                   }`}
                 >
-                  <div className="flex items-start gap-3 p-4">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleSelect(chapter.id)}
-                      className="mt-0.5 text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                      title="영상 제작 대상 선택/해제"
-                    >
-                      {chapter.selected ? (
-                        <CheckSquare className="h-5 w-5" />
-                      ) : (
-                        <Square className="h-5 w-5 text-slate-400" />
-                      )}
-                    </button>
+                  {aud}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="주제명·내용 검색..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-indigo-400 focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
-                          CH {idx + 1}
-                        </span>
-                        <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          {chapter.startPage}~{chapter.endPage}쪽
-                        </span>
-                        <span className="rounded-md bg-slate-50 px-2 py-0.5 text-[11px] text-slate-500">
-                          {chapter.source === "auto-outline"
-                            ? "PDF 목차"
-                            : chapter.source === "auto-heading"
-                            ? "제목 감지"
-                            : chapter.source === "ai-import"
-                            ? "AI 정리"
-                            : chapter.source === "manual"
-                            ? "직접 추가"
-                            : "페이지 묶음"}
-                        </span>
-                        <input
-                          type="text"
-                          value={chapter.title}
-                          onChange={(e) =>
-                            handleUpdateField(chapter.id, "title", e.target.value)
-                          }
-                          className="min-w-[200px] flex-1 rounded-lg border border-transparent px-2 py-0.5 text-sm font-bold text-slate-900 hover:border-slate-200 focus:border-indigo-400 focus:bg-white focus:outline-none"
-                        />
-                      </div>
-                      <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                        {chapter.summary}
-                      </p>
-                      {chapter.keyPoints.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {chapter.keyPoints.map((kp, i) => (
-                            <span
-                              key={i}
-                              className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] text-slate-700"
-                            >
-                              · {kp}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+        {project.chapters.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 p-10 text-center text-sm text-slate-500">
+            아직 등록된 주제가 없습니다. 위에서 PDF 파일을 올리거나 &lsquo;주제
+            직접 추가&rsquo;를 눌러 시작하세요.
+          </div>
+        ) : viewMode === "grid" ? (
+          /* SCREENSHOT 6 STYLE: Grouped Editorial Topic Tile Grid */
+          <div className="space-y-7">
+            {groupedSections.map((section) => (
+              <div key={section.groupName}>
+                <div className="border-t-2 border-slate-900 pt-2.5 pb-3 flex items-baseline justify-between gap-2">
+                  <h4 className="text-sm font-extrabold tracking-tight text-slate-900">
+                    {section.groupName}
+                  </h4>
+                  <span className="text-[11px] font-medium text-slate-400">
+                    {section.items.length}개 주제
+                  </span>
+                </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedChapterId(isExpanded ? null : chapter.id)
-                        }
-                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 border-t border-l border-slate-200">
+                  {section.items.map(({ ch, num }) => {
+                    const isFocused = focusedChapter?.id === ch.id;
+                    return (
+                      <div
+                        key={ch.id}
+                        onClick={() => setFocusedChapterId(ch.id)}
+                        className={`group relative flex cursor-pointer items-start gap-3 border-r border-b border-slate-200 p-3.5 transition ${
+                          isFocused
+                            ? "bg-slate-950 text-white"
+                            : ch.selected
+                            ? "bg-indigo-50/50 hover:bg-indigo-50"
+                            : "bg-white hover:bg-slate-50"
+                        }`}
                       >
-                        {isExpanded ? "접기" : "원문·편집"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteChapter(chapter.id)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                        title="챕터 삭제"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
+                        <span
+                          className={`mt-0.5 w-6 shrink-0 text-sm font-extrabold tabular-nums ${
+                            isFocused ? "text-rose-400" : "text-rose-600"
+                          }`}
+                        >
+                          {num}
+                        </span>
 
-                  {isExpanded && (
-                    <div className="border-t border-slate-100 bg-slate-50/60 p-4 space-y-3">
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600">
-                            시작 쪽
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={Math.max(1, project.pages.length)}
-                            value={chapter.startPage}
-                            onChange={(e) =>
-                              handleUpdateField(
-                                chapter.id,
-                                "startPage",
-                                Number(e.target.value)
-                              )
-                            }
-                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                          />
+                        <div className="min-w-0 flex-1 pr-5">
+                          <div
+                            className={`text-sm font-bold leading-snug line-clamp-2 ${
+                              isFocused ? "text-white" : "text-slate-900"
+                            }`}
+                          >
+                            {ch.title}
+                          </div>
+                          <div
+                            className={`mt-1 text-xs font-medium ${
+                              isFocused ? "text-slate-300" : "text-slate-500"
+                            }`}
+                          >
+                            {formatPageRange(ch.startPage, ch.endPage)}
+                            {ch.audience ? ` · ${ch.audience}` : ""}
+                          </div>
                         </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600">
-                            끝 쪽
-                          </label>
-                          <input
-                            type="number"
-                            min={chapter.startPage}
-                            max={Math.max(1, project.pages.length)}
-                            value={chapter.endPage}
-                            onChange={(e) =>
-                              handleUpdateField(
-                                chapter.id,
-                                "endPage",
-                                Number(e.target.value)
-                              )
-                            }
-                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600">
-                            한 줄 요약
-                          </label>
-                          <input
-                            type="text"
-                            value={chapter.summary}
-                            onChange={(e) =>
-                              handleUpdateField(
-                                chapter.id,
-                                "summary",
-                                e.target.value
-                              )
-                            }
-                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600">
-                          추출된 원문 텍스트 (직접 다듬거나 추가 가능 ·{" "}
-                          {chapter.rawText.length.toLocaleString()}자)
-                        </label>
-                        <textarea
-                          rows={6}
-                          value={chapter.rawText}
-                          onChange={(e) =>
-                            handleUpdateField(
-                              chapter.id,
-                              "rawText",
-                              e.target.value
-                            )
+
+                        {/* Multi-select checkbox */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleSelect(ch.id);
+                          }}
+                          title={
+                            ch.selected
+                              ? "영상 제작 대상에서 해제"
+                              : "영상 제작 대상으로 선택"
                           }
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-700 focus:border-indigo-400 focus:outline-none"
-                        />
+                          className={`absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-md border transition cursor-pointer ${
+                            ch.selected
+                              ? "border-indigo-500 bg-indigo-600 text-white"
+                              : isFocused
+                              ? "border-slate-600 bg-slate-800 text-transparent hover:border-slate-400"
+                              : "border-slate-300 bg-white text-transparent hover:border-indigo-400"
+                          }`}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          /* Compact List View */
+          <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+            {filteredChapters.map(({ ch, num }) => {
+              const isFocused = focusedChapter?.id === ch.id;
+              return (
+                <div
+                  key={ch.id}
+                  onClick={() => setFocusedChapterId(ch.id)}
+                  className={`flex cursor-pointer items-center gap-3 px-4 py-3 text-xs transition ${
+                    isFocused ? "bg-slate-900 text-white" : "hover:bg-slate-50"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleSelect(ch.id);
+                    }}
+                    className="cursor-pointer"
+                  >
+                    {ch.selected ? (
+                      <CheckSquare className="h-4 w-4 text-indigo-500" />
+                    ) : (
+                      <Square className="h-4 w-4 text-slate-400" />
+                    )}
+                  </button>
+                  <span className="w-6 font-extrabold text-rose-500">
+                    {num}
+                  </span>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      isFocused
+                        ? "bg-slate-800 text-slate-200"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {ch.group || "전체"}
+                  </span>
+                  <span className="font-bold flex-1 truncate">{ch.title}</span>
+                  <span
+                    className={isFocused ? "text-slate-300" : "text-slate-500"}
+                  >
+                    {formatPageRange(ch.startPage, ch.endPage)} ·{" "}
+                    {ch.audience || "모두"}
+                  </span>
                 </div>
               );
             })}
           </div>
         )}
       </div>
+
+      {/* 4. Focused Topic Detail & Inline Editor / Merge Panel */}
+      {focusedChapter && (
+        <div className="rounded-2xl border-2 border-slate-900/15 bg-white p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-md bg-slate-900 px-2 py-0.5 text-xs font-extrabold text-white">
+                  #{focusedIdx + 1}
+                </span>
+                <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700">
+                  {focusedChapter.group || "전체 주제"}
+                </span>
+                <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-800">
+                  {formatPageRange(
+                    focusedChapter.startPage,
+                    focusedChapter.endPage
+                  )}
+                </span>
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                  대상: {focusedChapter.audience || "모두"}
+                </span>
+              </div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                {focusedChapter.title}
+              </h3>
+              <p className="text-xs leading-relaxed text-slate-600">
+                {focusedChapter.summary}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleToggleSelect(focusedChapter.id)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer ${
+                  focusedChapter.selected
+                    ? "bg-indigo-600 text-white hover:bg-indigo-700"
+                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {focusedChapter.selected ? (
+                  <>
+                    <CheckSquare className="h-3.5 w-3.5" /> 영상 제작 선택됨
+                  </>
+                ) : (
+                  <>
+                    <Square className="h-3.5 w-3.5" /> 영상 제작 대상에 추가
+                  </>
+                )}
+              </button>
+
+              {focusedIdx >= 0 && focusedIdx < project.chapters.length - 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleMergeWithNext(focusedChapter.id)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  title="바로 다음 주제와 쪽 범위 및 원문을 하나로 합칩니다"
+                >
+                  <Merge className="h-3.5 w-3.5" /> 다음 주제(#
+                  {focusedIdx + 2})와 합치기
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => handleDeleteChapter(focusedChapter.id)}
+                className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                title="이 주제 삭제"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {focusedChapter.keyPoints.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {focusedChapter.keyPoints.map((kp, i) => (
+                <span
+                  key={i}
+                  className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
+                >
+                  · {kp}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Inline metadata editors */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="lg:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-600">
+                대단원 (그룹명)
+              </label>
+              <input
+                type="text"
+                value={focusedChapter.group || ""}
+                onChange={(e) =>
+                  handleUpdateField(focusedChapter.id, "group", e.target.value)
+                }
+                placeholder="예: I·II 개요와 방향"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600">
+                주제 제목
+              </label>
+              <input
+                type="text"
+                value={focusedChapter.title}
+                onChange={(e) =>
+                  handleUpdateField(focusedChapter.id, "title", e.target.value)
+                }
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600">
+                추천 대상
+              </label>
+              <input
+                type="text"
+                value={focusedChapter.audience || ""}
+                onChange={(e) =>
+                  handleUpdateField(
+                    focusedChapter.id,
+                    "audience",
+                    e.target.value
+                  )
+                }
+                placeholder="모두 / 교사 / 학생"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600">
+                  시작 쪽
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={Math.max(1, project.pages.length)}
+                  value={focusedChapter.startPage}
+                  onChange={(e) =>
+                    handleUpdateField(
+                      focusedChapter.id,
+                      "startPage",
+                      Number(e.target.value)
+                    )
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600">
+                  끝 쪽
+                </label>
+                <input
+                  type="number"
+                  min={focusedChapter.startPage}
+                  max={Math.max(1, project.pages.length)}
+                  value={focusedChapter.endPage}
+                  onChange={(e) =>
+                    handleUpdateField(
+                      focusedChapter.id,
+                      "endPage",
+                      Number(e.target.value)
+                    )
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600">
+              한 줄 요약
+            </label>
+            <input
+              type="text"
+              value={focusedChapter.summary}
+              onChange={(e) =>
+                handleUpdateField(focusedChapter.id, "summary", e.target.value)
+              }
+              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600">
+              연결된 PDF 원문 텍스트 (쪽 번호를 바꾸면 자동 갱신 ·{" "}
+              {focusedChapter.rawText.length.toLocaleString()}자)
+            </label>
+            <textarea
+              rows={7}
+              value={focusedChapter.rawText}
+              onChange={(e) =>
+                handleUpdateField(focusedChapter.id, "rawText", e.target.value)
+              }
+              className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-xs leading-relaxed text-slate-700 focus:border-indigo-400 focus:bg-white focus:outline-none"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

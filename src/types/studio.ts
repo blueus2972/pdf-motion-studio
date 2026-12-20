@@ -17,7 +17,9 @@ export interface PdfPageData {
 
 export interface ChapterItem {
   id: string;
+  group?: string;
   title: string;
+  audience?: string;
   startPage: number;
   endPage: number;
   summary: string;
