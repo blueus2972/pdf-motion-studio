@@ -88,11 +88,19 @@ export function StudioShell({
   async function savePatchNow(patch: Partial<StudioProject>) {
     setSaving(true);
     try {
-      const res = await fetch(`/api/projects/${project.id}`, {
+      let res = await fetch(`/api/projects/${project.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
+      if (res.status === 404) {
+        // Re-hydrate full project on recycled Vercel serverless instance
+        res = await fetch(`/api/projects/${project.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...project, ...patch }),
+        });
+      }
       if (res.ok) {
         setSavedNotice(true);
         setTimeout(() => setSavedNotice(false), 1400);

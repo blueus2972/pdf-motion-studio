@@ -40,6 +40,7 @@ export function StepVideoStudio({
   const [quality, setQuality] = useState<"720p" | "1080p">("720p");
   const [fps, setFps] = useState<24 | 30>(24);
   const [previewNonce, setPreviewNonce] = useState(0);
+  const [previewHtmlDoc, setPreviewHtmlDoc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -50,11 +51,18 @@ export function StepVideoStudio({
     try {
       const res = await fetch(
         `/api/projects/${project.id}/episodes/${chapter.id}/build-html`,
-        { method: "POST" }
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project }),
+        }
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "HTML 영상 생성 실패");
       onProjectChange(data.project);
+      if (typeof data.htmlContent === "string") {
+        setPreviewHtmlDoc(data.htmlContent);
+      }
       setPreviewNonce((n) => n + 1);
       setStatusMsg("HTML 모션 그래픽 영상을 생성했습니다!");
     } catch (err) {
@@ -288,7 +296,18 @@ export function StepVideoStudio({
           </div>
 
           <div className="flex flex-1 items-center justify-center rounded-2xl bg-slate-950 p-3 min-h-[340px]">
-            {htmlPreviewUrl ? (
+            {previewHtmlDoc ? (
+              <iframe
+                key={`doc-${previewNonce}`}
+                srcDoc={previewHtmlDoc}
+                title="HTML Motion Preview"
+                className={`rounded-xl bg-black border border-white/10 ${
+                  isPortrait
+                    ? "h-[520px] w-[293px]"
+                    : "aspect-video w-full"
+                }`}
+              />
+            ) : htmlPreviewUrl ? (
               <iframe
                 key={previewNonce}
                 src={htmlPreviewUrl}

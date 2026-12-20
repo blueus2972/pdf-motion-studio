@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createDefaultEpisode, readProject, writeProject } from "@/lib/storage";
 import { parseImportedChapters } from "@/lib/pdf-parser";
+import type { StudioProject } from "@/types/studio";
 
 export async function POST(
   req: Request,
@@ -8,12 +9,15 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
-    const project = await readProject(id);
+    const body = (await req.json()) as {
+      rawJson?: string;
+      project?: StudioProject;
+    };
+    const project = (await readProject(id)) || body.project;
     if (!project) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
 
-    const body = (await req.json()) as { rawJson?: string };
     if (!body.rawJson?.trim()) {
       return NextResponse.json(
         { error: "가져올 JSON 텍스트를 입력해 주세요." },
@@ -31,6 +35,7 @@ export async function POST(
 
     const updated = await writeProject({
       ...project,
+      id,
       chapters,
       activeChapterId: chapters.find((c) => c.selected)?.id || chapters[0]?.id,
       episodes,

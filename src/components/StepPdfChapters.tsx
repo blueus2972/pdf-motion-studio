@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { ChapterItem, StudioProject } from "@/types/studio";
 import { buildChapterStructurePrompt } from "@/lib/prompts";
+import { parsePdfInBrowser } from "@/lib/pdf-client-parser";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
 
 interface StepPdfChaptersProps {
@@ -44,6 +45,31 @@ export function StepPdfChapters({
     setError(null);
     setUploading(true);
     try {
+      // Parse PDF directly in the browser first (instant, private, and supports large PDFs on Vercel)
+      try {
+        const parsed = await parsePdfInBrowser(file);
+        const res = await fetch(`/api/projects/${project.id}/pdf`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            project,
+            filename: file.name,
+            size: file.size,
+            pageCount: parsed.pageCount,
+            pages: parsed.pages,
+            chapters: parsed.chapters,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "PDF 저장 실패");
+        onProjectChange(data.project);
+        setExpandedChapterId(data.project.chapters[0]?.id || null);
+        return;
+      } catch (clientErr) {
+        // Fallback to server-side parsing if browser worker fails
+        console.warn("Browser PDF parse fallback:", clientErr);
+      }
+
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch(`/api/projects/${project.id}/pdf`, {
@@ -69,7 +95,7 @@ export function StepPdfChapters({
       const res = await fetch(`/api/projects/${project.id}/chapters/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rawJson: aiJsonText }),
+        body: JSON.stringify({ rawJson: aiJsonText, project }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "JSON 가져오기 실패");

@@ -1,16 +1,23 @@
 import { NextResponse } from "next/server";
-import { readProject } from "@/lib/storage";
+import { readProject, writeProject } from "@/lib/storage";
 import { buildCinemaWebApp } from "@/lib/webapp-builder";
+import type { StudioProject } from "@/types/studio";
 
 export const runtime = "nodejs";
 
 export async function POST(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await context.params;
-    const project = await readProject(id);
+    const body = (await req.json().catch(() => ({}))) as {
+      project?: StudioProject;
+    };
+    let project = await readProject(id);
+    if (!project && body.project) {
+      project = await writeProject({ ...body.project, id });
+    }
     if (!project) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }

@@ -62,6 +62,8 @@ export function StepWebAppDeploy({
     try {
       const res = await fetch(`/api/projects/${project.id}/webapp/build`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "상영관 웹앱 빌드 실패");

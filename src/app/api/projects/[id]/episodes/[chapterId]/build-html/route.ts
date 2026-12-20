@@ -8,16 +8,20 @@ import {
   writeProject,
 } from "@/lib/storage";
 import { buildMotionGraphicHtml } from "@/lib/html-motion-builder";
+import type { StudioProject } from "@/types/studio";
 
 export const runtime = "nodejs";
 
 export async function POST(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string; chapterId: string }> }
 ) {
   try {
     const { id, chapterId } = await context.params;
-    const project = await readProject(id);
+    const body = (await req.json().catch(() => ({}))) as {
+      project?: StudioProject;
+    };
+    const project = (await readProject(id)) || body.project;
     if (!project) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
@@ -44,6 +48,7 @@ export async function POST(
 
     const updated = await writeProject({
       ...project,
+      id,
       episodes: {
         ...project.episodes,
         [chapterId]: {
@@ -57,6 +62,7 @@ export async function POST(
       project: updated,
       relativePath,
       previewUrl: `/api/projects/${id}/files/${relativePath}`,
+      htmlContent: html,
     });
   } catch (err) {
     return NextResponse.json(
