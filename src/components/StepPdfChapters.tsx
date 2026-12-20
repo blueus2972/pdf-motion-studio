@@ -16,21 +16,30 @@ import {
 import type { ChapterItem, StudioProject } from "@/types/studio";
 import { buildChapterStructurePrompt } from "@/lib/prompts";
 import { parsePdfInBrowser } from "@/lib/pdf-client-parser";
+import { extractJsonFromText } from "@/lib/json-utils";
+import { joinPagesText } from "@/lib/chapter-builder";
+import { idbSaveProject } from "@/lib/browser-store";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
 
 interface StepPdfChaptersProps {
+  runtimeMode: "local" | "vercel";
   project: StudioProject;
   onProjectChange: (next: StudioProject) => void;
-  onSavePatch: (patch: Partial<StudioProject>) => Promise<void>;
+  onSavePatch: (
+    patch: Partial<StudioProject>,
+    fullOverride?: StudioProject
+  ) => Promise<void>;
   onNext: () => void;
 }
 
 export function StepPdfChapters({
+  runtimeMode,
   project,
   onProjectChange,
   onSavePatch,
   onNext,
 }: StepPdfChaptersProps) {
+  const isWebMode = runtimeMode === "vercel";
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +57,57 @@ export function StepPdfChapters({
       // Parse PDF directly in the browser first (instant, private, and supports large PDFs on Vercel)
       try {
         const parsed = await parsePdfInBrowser(file);
+        if (isWebMode) {
+          const nextEpisodes = { ...project.episodes };
+          for (const ch of parsed.chapters) {
+            if (!nextEpisodes[ch.id]) {
+              nextEpisodes[ch.id] = {
+                chapterId: ch.id,
+                title: ch.title,
+                oneLineMessage:
+                  ch.summary || `${ch.title}의 핵심 내용을 1분 안에 이해한다`,
+                whyVideo:
+                  "글보다 핵심 키워드와 그림·목소리로 들으면 훨씬 빠르게 기억에 남는다",
+                scriptRaw: "",
+                scenes: [],
+                bgmVolume: 0.16,
+                htmlMode: "auto",
+                customHtml: "",
+              };
+            }
+          }
+          const baseTitle = file.name.replace(/\.pdf$/i, "");
+          const saved = await idbSaveProject({
+            ...project,
+            name:
+              project.name === "새 PDF 모션 프로젝트" && baseTitle
+                ? baseTitle
+                : project.name,
+            sourcePdf: {
+              filename: file.name,
+              storedName: file.name,
+              pageCount: parsed.pageCount,
+              size: file.size,
+            },
+            pages: parsed.pages,
+            chapters: parsed.chapters,
+            activeChapterId: parsed.chapters[0]?.id,
+            episodes: nextEpisodes,
+            webapp: {
+              ...project.webapp,
+              cinemaTitle:
+                project.webapp.cinemaTitle === "우리 자료 모션 상영관" &&
+                baseTitle
+                  ? `${baseTitle} 상영관`
+                  : project.webapp.cinemaTitle,
+              attribution: `${file.name} 기반 제작`,
+            },
+          });
+          onProjectChange(saved);
+          setExpandedChapterId(saved.chapters[0]?.id || null);
+          return;
+        }
+
         const res = await fetch(`/api/projects/${project.id}/pdf`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -66,7 +126,7 @@ export function StepPdfChapters({
         setExpandedChapterId(data.project.chapters[0]?.id || null);
         return;
       } catch (clientErr) {
-        // Fallback to server-side parsing if browser worker fails
+        if (isWebMode) throw clientErr;
         console.warn("Browser PDF parse fallback:", clientErr);
       }
 
@@ -92,6 +152,81 @@ export function StepPdfChapters({
     setError(null);
     setImportingAi(true);
     try {
+      if (isWebMode) {
+        const parsed = extractJsonFromText(aiJsonText) as
+          | { chapters?: Array<Record<string, unknown>> }
+          | Array<Record<string, unknown>>;
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.chapters)
+          ? parsed.chapters
+          : [];
+        if (list.length === 0) {
+          throw new Error("chapters 배열이 비어 있습니다.");
+        }
+        const maxPage = Math.max(1, project.pages.length);
+        const chapters: ChapterItem[] = list.map((item, idx) => {
+          const startPage = Math.min(
+            maxPage,
+            Math.max(1, Number(item.startPage ?? item.start_page ?? 1) || 1)
+          );
+          const endPage = Math.min(
+            maxPage,
+            Math.max(
+              startPage,
+              Number(item.endPage ?? item.end_page ?? startPage) || startPage
+            )
+          );
+          const rawText =
+            typeof item.rawText === "string" && item.rawText.trim()
+              ? item.rawText.trim()
+              : joinPagesText(project.pages, startPage, endPage);
+          const keyPoints = Array.isArray(item.keyPoints ?? item.key_points)
+            ? ((item.keyPoints ?? item.key_points) as unknown[])
+                .map((k) => String(k).trim())
+                .filter(Boolean)
+            : [];
+          return {
+            id: `ch_ai_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`,
+            title: String(item.title || `챕터 ${idx + 1}`).trim(),
+            startPage,
+            endPage,
+            summary: String(item.summary || "").trim(),
+            keyPoints,
+            rawText,
+            selected: Boolean(item.selected ?? idx === 0),
+            source: "ai-import",
+          };
+        });
+        const nextEpisodes = { ...project.episodes };
+        for (const ch of chapters) {
+          if (!nextEpisodes[ch.id]) {
+            nextEpisodes[ch.id] = {
+              chapterId: ch.id,
+              title: ch.title,
+              oneLineMessage: ch.summary,
+              whyVideo: "핵심 내용을 짧고 또렷한 모션 그래픽으로 전달하기 위함",
+              scriptRaw: "",
+              scenes: [],
+              bgmVolume: 0.16,
+              htmlMode: "auto",
+              customHtml: "",
+            };
+          }
+        }
+        const saved = await idbSaveProject({
+          ...project,
+          chapters,
+          activeChapterId:
+            chapters.find((c) => c.selected)?.id || chapters[0]?.id,
+          episodes: nextEpisodes,
+        });
+        onProjectChange(saved);
+        setAiJsonText("");
+        setShowAiImport(false);
+        return;
+      }
+
       const res = await fetch(`/api/projects/${project.id}/chapters/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -133,17 +268,21 @@ export function StepPdfChapters({
       }
     }
 
-    onProjectChange({
+    const nextFull = {
       ...project,
       chapters: nextChapters,
       activeChapterId,
       episodes: nextEpisodes,
-    });
-    await onSavePatch({
-      chapters: nextChapters,
-      activeChapterId,
-      episodes: nextEpisodes,
-    });
+    };
+    onProjectChange(nextFull);
+    await onSavePatch(
+      {
+        chapters: nextChapters,
+        activeChapterId,
+        episodes: nextEpisodes,
+      },
+      nextFull
+    );
   }
 
   function handleToggleSelect(id: string) {

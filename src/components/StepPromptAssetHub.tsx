@@ -30,8 +30,11 @@ import {
   rebalanceSceneDurations,
 } from "@/lib/prompts";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
+import { idbDeleteAsset, idbSaveAsset } from "@/lib/browser-store";
 
 interface StepPromptAssetHubProps {
+  runtimeMode: "local" | "vercel";
+  assetUrlMap: Record<string, string>;
   project: StudioProject;
   chapter: ChapterItem;
   episode: EpisodeData;
@@ -41,6 +44,8 @@ interface StepPromptAssetHubProps {
 }
 
 export function StepPromptAssetHub({
+  runtimeMode,
+  assetUrlMap,
   project,
   chapter,
   episode,
@@ -48,6 +53,7 @@ export function StepPromptAssetHub({
   onProjectChange,
   onNext,
 }: StepPromptAssetHubProps) {
+  const isWebMode = runtimeMode === "vercel";
   const [subTab, setSubTab] = useState<"script" | "images" | "audio">("script");
   const [storyboardPaste, setStoryboardPaste] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -142,6 +148,18 @@ export function StepPromptAssetHub({
     setUploadingKey(key);
     setImportError(null);
     try {
+      if (isWebMode) {
+        const result = await idbSaveAsset({
+          project,
+          file: params.file,
+          category: params.category,
+          chapterId: chapter.id,
+          sceneId: params.sceneId,
+        });
+        onProjectChange(result.project);
+        return;
+      }
+
       const formData = new FormData();
       formData.append("file", params.file);
       formData.append("category", params.category);
@@ -163,6 +181,11 @@ export function StepPromptAssetHub({
   }
 
   async function handleDeleteAsset(assetId: string) {
+    if (isWebMode) {
+      const updated = await idbDeleteAsset(project, assetId);
+      onProjectChange(updated);
+      return;
+    }
     const res = await fetch(
       `/api/projects/${project.id}/assets?assetId=${encodeURIComponent(assetId)}`,
       { method: "DELETE" }
@@ -174,7 +197,9 @@ export function StepPromptAssetHub({
   }
 
   const assetUrl = (relativePath: string) =>
-    `/api/projects/${project.id}/files/${relativePath}`;
+    isWebMode
+      ? assetUrlMap[relativePath] || ""
+      : `/api/projects/${project.id}/files/${relativePath}`;
 
   return (
     <div className="space-y-6">
@@ -495,12 +520,18 @@ export function StepPromptAssetHub({
 
                   {linkedAsset ? (
                     <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={assetUrl(linkedAsset.relativePath)}
-                        alt={scene.title}
-                        className="h-44 w-full object-cover"
-                      />
+                      {assetUrl(linkedAsset.relativePath) ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={assetUrl(linkedAsset.relativePath)}
+                          alt={scene.title}
+                          className="h-44 w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-44 w-full items-center justify-center text-xs text-slate-400">
+                          이미지 미리보기 불러오는 중...
+                        </div>
+                      )}
                       <div className="flex items-center justify-between bg-white/95 px-3 py-2 text-xs">
                         <span className="truncate font-medium text-slate-700">
                           {linkedAsset.filename}
@@ -636,11 +667,13 @@ export function StepPromptAssetHub({
                         삭제
                       </button>
                     </div>
-                    <audio
-                      controls
-                      src={assetUrl(voiceAsset.relativePath)}
-                      className="w-full"
-                    />
+                    {assetUrl(voiceAsset.relativePath) && (
+                      <audio
+                        controls
+                        src={assetUrl(voiceAsset.relativePath)}
+                        className="w-full"
+                      />
+                    )}
                     {voiceAsset.durationSec && episode.scenes.length > 0 && (
                       <button
                         type="button"
@@ -724,11 +757,13 @@ export function StepPromptAssetHub({
                         삭제
                       </button>
                     </div>
-                    <audio
-                      controls
-                      src={assetUrl(bgmAsset.relativePath)}
-                      className="w-full"
-                    />
+                    {assetUrl(bgmAsset.relativePath) && (
+                      <audio
+                        controls
+                        src={assetUrl(bgmAsset.relativePath)}
+                        className="w-full"
+                      />
+                    )}
                     <div>
                       <div className="flex justify-between text-xs font-medium text-slate-600">
                         <span>BGM 볼륨 (내레이션 보호 권장: 14~18%)</span>

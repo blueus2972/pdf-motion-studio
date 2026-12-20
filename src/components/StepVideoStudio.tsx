@@ -16,9 +16,13 @@ import {
 } from "lucide-react";
 import type { ChapterItem, EpisodeData, StudioProject } from "@/types/studio";
 import { buildCustomHtmlVideoPrompt } from "@/lib/prompts";
+import { buildMotionGraphicHtml } from "@/lib/html-motion-builder";
+import { idbSaveProject } from "@/lib/browser-store";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
 
 interface StepVideoStudioProps {
+  runtimeMode: "local" | "vercel";
+  assetUrlMap: Record<string, string>;
   project: StudioProject;
   chapter: ChapterItem;
   episode: EpisodeData;
@@ -28,6 +32,8 @@ interface StepVideoStudioProps {
 }
 
 export function StepVideoStudio({
+  runtimeMode,
+  assetUrlMap,
   project,
   chapter,
   episode,
@@ -35,6 +41,7 @@ export function StepVideoStudio({
   onProjectChange,
   onNext,
 }: StepVideoStudioProps) {
+  const isWebMode = runtimeMode === "vercel";
   const [buildingHtml, setBuildingHtml] = useState(false);
   const [renderingMp4, setRenderingMp4] = useState(false);
   const [quality, setQuality] = useState<"720p" | "1080p">("720p");
@@ -49,6 +56,32 @@ export function StepVideoStudio({
     setStatusMsg(null);
     setBuildingHtml(true);
     try {
+      if (isWebMode) {
+        const html = buildMotionGraphicHtml({
+          project,
+          chapter,
+          episode,
+          assetBaseUrl: "./",
+          assetUrlMap,
+        });
+        const relativePath = `05_video/${chapter.id}.html`;
+        const updated = await idbSaveProject({
+          ...project,
+          episodes: {
+            ...project.episodes,
+            [chapter.id]: {
+              ...episode,
+              builtHtmlFile: relativePath,
+            },
+          },
+        });
+        onProjectChange(updated);
+        setPreviewHtmlDoc(html);
+        setPreviewNonce((n) => n + 1);
+        setStatusMsg("HTML 모션 그래픽 영상을 생성했습니다!");
+        return;
+      }
+
       const res = await fetch(
         `/api/projects/${project.id}/episodes/${chapter.id}/build-html`,
         {
@@ -73,6 +106,12 @@ export function StepVideoStudio({
   }
 
   async function handleRenderMp4() {
+    if (isWebMode) {
+      setError(
+        "실제 MP4 파일 렌더링(Chrome + FFmpeg)은 PC 로컬 실행 모드(start-studio.bat)에서 지원됩니다. 웹 모드에서는 HTML 모션 그래픽 생성 및 6단계 상영관 웹앱·Vercel 배포를 이용해 주세요."
+      );
+      return;
+    }
     setError(null);
     setStatusMsg(null);
     setRenderingMp4(true);
@@ -113,13 +152,15 @@ export function StepVideoStudio({
     reader.readAsText(file, "utf-8");
   }
 
-  const htmlPreviewUrl = episode.builtHtmlFile
-    ? `/api/projects/${project.id}/files/${episode.builtHtmlFile}?v=${previewNonce}`
-    : null;
+  const htmlPreviewUrl =
+    !isWebMode && episode.builtHtmlFile
+      ? `/api/projects/${project.id}/files/${episode.builtHtmlFile}?v=${previewNonce}`
+      : null;
 
-  const mp4Url = episode.mp4File
-    ? `/api/projects/${project.id}/files/${episode.mp4File}?v=${previewNonce}`
-    : null;
+  const mp4Url =
+    !isWebMode && episode.mp4File
+      ? `/api/projects/${project.id}/files/${episode.mp4File}?v=${previewNonce}`
+      : null;
 
   const isPortrait = project.style.aspectRatio === "9:16";
 

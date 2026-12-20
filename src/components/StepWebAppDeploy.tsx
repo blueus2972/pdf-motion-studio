@@ -13,24 +13,36 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import type { StudioProject, WebAppConfig } from "@/types/studio";
+import type { DeploymentRecord, StudioProject, WebAppConfig } from "@/types/studio";
 import { ENDING_ACTION_OPTIONS, USAGE_CONTEXT_OPTIONS } from "@/lib/constants";
+import {
+  buildCinemaWebAppInBrowser,
+  deployBrowserBundleToVercel,
+  downloadBrowserWebAppZip,
+} from "@/lib/webapp-client-builder";
+import { idbSaveProject } from "@/lib/browser-store";
 
 interface StepWebAppDeployProps {
+  runtimeMode: "local" | "vercel";
+  assetUrlMap: Record<string, string>;
   project: StudioProject;
   onUpdateWebApp: (next: WebAppConfig) => void;
   onProjectChange: (next: StudioProject) => void;
 }
 
 export function StepWebAppDeploy({
+  runtimeMode,
+  assetUrlMap,
   project,
   onUpdateWebApp,
   onProjectChange,
 }: StepWebAppDeployProps) {
+  const isWebMode = runtimeMode === "vercel";
   const w = project.webapp;
   const [building, setBuilding] = useState(false);
   const [buildInfo, setBuildInfo] = useState<{
-    previewUrl: string;
+    previewUrl?: string;
+    previewHtmlDoc?: string;
     fileCount: number;
     totalBytes: number;
     episodeCount: number;
@@ -60,6 +72,18 @@ export function StepWebAppDeploy({
     setError(null);
     setBuilding(true);
     try {
+      if (isWebMode) {
+        const bundle = await buildCinemaWebAppInBrowser(project, assetUrlMap);
+        setBuildInfo({
+          previewHtmlDoc: bundle.indexHtmlPreview,
+          fileCount: bundle.fileCount,
+          totalBytes: bundle.totalBytes,
+          episodeCount: bundle.episodeCount,
+        });
+        setPreviewNonce((n) => n + 1);
+        return;
+      }
+
       const res = await fetch(`/api/projects/${project.id}/webapp/build`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -76,6 +100,19 @@ export function StepWebAppDeploy({
     }
   }
 
+  async function handleDownloadZip() {
+    setError(null);
+    if (isWebMode) {
+      try {
+        await downloadBrowserWebAppZip(project, assetUrlMap);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "ZIP 다운로드 실패");
+      }
+      return;
+    }
+    window.location.href = `/api/projects/${project.id}/webapp/zip`;
+  }
+
   async function handleDeployVercel() {
     if (!vercelToken.trim()) {
       setError("Vercel Access Token을 입력해 주세요.");
@@ -85,6 +122,31 @@ export function StepWebAppDeploy({
     setSuccessUrl(null);
     setDeploying(true);
     try {
+      if (isWebMode) {
+        const deployed = await deployBrowserBundleToVercel({
+          project,
+          assetUrlMap,
+          vercelToken: vercelToken.trim(),
+          vercelProjectName: vercelProjectName.trim() || project.name,
+          teamId: teamId.trim() || undefined,
+        });
+        const record: DeploymentRecord = {
+          id: deployed.deploymentId,
+          provider: "vercel-api",
+          projectName: deployed.projectName,
+          url: deployed.url,
+          createdAt: new Date().toISOString(),
+          status: "ready",
+        };
+        const updated = await idbSaveProject({
+          ...project,
+          deployments: [record, ...project.deployments].slice(0, 20),
+        });
+        onProjectChange(updated);
+        setSuccessUrl(record.url || null);
+        return;
+      }
+
       const res = await fetch(`/api/projects/${project.id}/deploy/vercel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -134,12 +196,13 @@ export function StepWebAppDeploy({
               )}
               상영관 웹앱 생성 / 갱신
             </button>
-            <a
-              href={`/api/projects/${project.id}/webapp/zip`}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            <button
+              type="button"
+              onClick={() => void handleDownloadZip()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" /> Vercel Drop용 ZIP 다운로드
-            </a>
+            </button>
           </div>
         </div>
 
@@ -366,7 +429,7 @@ export function StepWebAppDeploy({
                 </p>
               )}
             </div>
-            {buildInfo && (
+            {buildInfo?.previewUrl && (
               <a
                 href={buildInfo.previewUrl}
                 target="_blank"
@@ -379,7 +442,14 @@ export function StepWebAppDeploy({
           </div>
 
           <div className="flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 min-h-[460px]">
-            {buildInfo ? (
+            {buildInfo?.previewHtmlDoc ? (
+              <iframe
+                key={`webdoc-${previewNonce}`}
+                srcDoc={buildInfo.previewHtmlDoc}
+                title="Cinema WebApp Preview"
+                className="h-[520px] w-full border-0 bg-white"
+              />
+            ) : buildInfo?.previewUrl ? (
               <iframe
                 key={previewNonce}
                 src={`${buildInfo.previewUrl}?v=${previewNonce}`}
@@ -486,12 +556,13 @@ export function StepWebAppDeploy({
 
             <div className="border-t border-slate-100 pt-3 text-[11px] leading-relaxed text-slate-500">
               토큰 없이 바로 올리고 싶다면{" "}
-              <a
-                href={`/api/projects/${project.id}/webapp/zip`}
-                className="font-bold text-indigo-600 hover:underline"
+              <button
+                type="button"
+                onClick={() => void handleDownloadZip()}
+                className="font-bold text-indigo-600 hover:underline cursor-pointer"
               >
                 ZIP 파일 다운로드
-              </a>
+              </button>
               → 압축 해제 후{" "}
               <a
                 href="https://vercel.com/new"

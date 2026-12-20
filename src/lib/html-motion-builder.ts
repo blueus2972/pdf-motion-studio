@@ -12,6 +12,8 @@ interface BuildHtmlOptions {
   episode: EpisodeData;
   /** Prefix prepended to asset relativePath, e.g. "/api/projects/xxx/files/" or "./" */
   assetBaseUrl: string;
+  /** Optional direct URL map (relativePath -> blob:/data: URL) for browser-only mode */
+  assetUrlMap?: Record<string, string>;
 }
 
 function escapeHtml(str: string): string {
@@ -89,13 +91,25 @@ function buildFallbackScenes(
 }
 
 export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
-  const { project, chapter, episode, assetBaseUrl } = options;
+  const { project, chapter, episode, assetBaseUrl, assetUrlMap } = options;
+
+  const resolveAssetUrl = (relativePath: string): string => {
+    if (assetUrlMap && assetUrlMap[relativePath]) {
+      return assetUrlMap[relativePath];
+    }
+    return `${assetBaseUrl}${relativePath}`;
+  };
 
   // Custom AI HTML mode: rewrite relative asset hints if needed
   if (episode.htmlMode === "custom" && episode.customHtml.trim()) {
-    const html = episode.customHtml.trim();
-    if (assetBaseUrl !== "./") {
-      return html.replace(
+    let html = episode.customHtml.trim();
+    if (assetUrlMap) {
+      html = html.replace(
+        /(["'])\.\/(0[1-6]_[a-z]+\/[^"']+)(["'])/gi,
+        (_m, q1, rel, q2) => `${q1}${resolveAssetUrl(rel)}${q2}`
+      );
+    } else if (assetBaseUrl !== "./") {
+      html = html.replace(
         /(["'])\.\/(0[1-6]_[a-z]+\/[^"']+)(["'])/gi,
         `$1${assetBaseUrl}$2$3`
       );
@@ -134,7 +148,7 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
       headline: scene.headline,
       narration: scene.narration,
       highlightWords: scene.highlightWords || [],
-      imageUrl: imgAsset ? `${assetBaseUrl}${imgAsset.relativePath}` : null,
+      imageUrl: imgAsset ? resolveAssetUrl(imgAsset.relativePath) : null,
       layout: scene.layout || "split-right",
       transition: scene.transition || project.style.transition || "fade-slide",
       startSec,
@@ -185,8 +199,8 @@ export function buildMotionGraphicHtml(options: BuildHtmlOptions): string {
     textEntrance: project.style.textEntrance,
     emphasis: project.style.emphasis,
     totalDurationSec,
-    voiceUrl: voiceAsset ? `${assetBaseUrl}${voiceAsset.relativePath}` : null,
-    bgmUrl: bgmAsset ? `${assetBaseUrl}${bgmAsset.relativePath}` : null,
+    voiceUrl: voiceAsset ? resolveAssetUrl(voiceAsset.relativePath) : null,
+    bgmUrl: bgmAsset ? resolveAssetUrl(bgmAsset.relativePath) : null,
     bgmVolume: episode.bgmVolume ?? 0.16,
     scenes: timelineScenes,
   };

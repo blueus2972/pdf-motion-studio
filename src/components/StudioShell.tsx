@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import {
   ArrowLeft,
   BookOpen,
@@ -27,8 +27,10 @@ import { StepPromptAssetHub } from "@/components/StepPromptAssetHub";
 import { StepVideoStudio } from "@/components/StepVideoStudio";
 import { StepVerifyQa } from "@/components/StepVerifyQa";
 import { StepWebAppDeploy } from "@/components/StepWebAppDeploy";
+import { idbBuildBlobUrlMap, idbSaveProject } from "@/lib/browser-store";
 
 interface StudioShellProps {
+  runtimeMode: "local" | "vercel";
   project: StudioProject;
   onProjectChange: (next: StudioProject) => void;
   onBackHome: () => void;
@@ -44,6 +46,7 @@ const STEPS = [
 ];
 
 export function StudioShell({
+  runtimeMode,
   project,
   onProjectChange,
   onBackHome,
@@ -52,17 +55,34 @@ export function StudioShell({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
-  const [runtimeMode, setRuntimeMode] = useState<"local" | "vercel">("local");
+  const [assetUrlMap, setAssetUrlMap] = useState<Record<string, string>>({});
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestProjectRef = useRef<StudioProject>(project);
+  latestProjectRef.current = project;
 
+  const isWebMode = runtimeMode === "vercel";
+
+  // Refresh browser Blob URLs whenever assets change in Web Mode
+  const refreshBlobUrls = useCallback(
+    async (proj: StudioProject) => {
+      if (!isWebMode) return;
+      const nextMap = await idbBuildBlobUrlMap(proj);
+      setAssetUrlMap((prev) => {
+        Object.values(prev).forEach((u) => {
+          if (u.startsWith("blob:")) URL.revokeObjectURL(u);
+        });
+        return nextMap;
+      });
+    },
+    [isWebMode]
+  );
+
+  const assetSignature = project.assets.map((a) => a.id).join(",");
   useEffect(() => {
-    fetch("/api/runtime")
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.mode === "vercel") setRuntimeMode("vercel");
-      })
-      .catch(() => {});
-  }, []);
+    if (isWebMode) {
+      void refreshBlobUrls(latestProjectRef.current);
+    }
+  }, [isWebMode, project.id, assetSignature, refreshBlobUrls]);
 
   const selectedChapters = project.chapters.filter((c) => c.selected);
   const availableChapters =
@@ -85,20 +105,30 @@ export function StudioShell({
       }
     : undefined;
 
-  async function savePatchNow(patch: Partial<StudioProject>) {
+  async function savePatchNow(
+    patch: Partial<StudioProject>,
+    fullOverride?: StudioProject
+  ) {
     setSaving(true);
     try {
+      const merged = fullOverride || { ...latestProjectRef.current, ...patch };
+      if (isWebMode) {
+        await idbSaveProject(merged);
+        setSavedNotice(true);
+        setTimeout(() => setSavedNotice(false), 1400);
+        return;
+      }
+
       let res = await fetch(`/api/projects/${project.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
       if (res.status === 404) {
-        // Re-hydrate full project on recycled Vercel serverless instance
         res = await fetch(`/api/projects/${project.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...project, ...patch }),
+          body: JSON.stringify(merged),
         });
       }
       if (res.ok) {
@@ -110,21 +140,23 @@ export function StudioShell({
     }
   }
 
-  function scheduleSave(patch: Partial<StudioProject>) {
+  function scheduleSave(patch: Partial<StudioProject>, nextFull: StudioProject) {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      void savePatchNow(patch);
-    }, 350);
+      void savePatchNow(patch, nextFull);
+    }, 300);
   }
 
   function handleNameChange(name: string) {
-    onProjectChange({ ...project, name });
-    scheduleSave({ name });
+    const next = { ...project, name };
+    onProjectChange(next);
+    scheduleSave({ name }, next);
   }
 
   function handleUpdateStyle(style: StyleConfig) {
-    onProjectChange({ ...project, style });
-    scheduleSave({ style });
+    const next = { ...project, style };
+    onProjectChange(next);
+    scheduleSave({ style }, next);
   }
 
   function handleUpdateEpisode(nextEpisode: EpisodeData) {
@@ -132,23 +164,27 @@ export function StudioShell({
       ...project.episodes,
       [nextEpisode.chapterId]: nextEpisode,
     };
-    onProjectChange({ ...project, episodes });
-    scheduleSave({ episodes });
+    const next = { ...project, episodes };
+    onProjectChange(next);
+    scheduleSave({ episodes }, next);
   }
 
   function handleUpdateVerification(verification: VerificationRecord) {
-    onProjectChange({ ...project, verification });
-    scheduleSave({ verification });
+    const next = { ...project, verification };
+    onProjectChange(next);
+    scheduleSave({ verification }, next);
   }
 
   function handleUpdateWebApp(webapp: WebAppConfig) {
-    onProjectChange({ ...project, webapp });
-    scheduleSave({ webapp });
+    const next = { ...project, webapp };
+    onProjectChange(next);
+    scheduleSave({ webapp }, next);
   }
 
   function handleSelectActiveChapter(chapterId: string) {
-    onProjectChange({ ...project, activeChapterId: chapterId });
-    scheduleSave({ activeChapterId: chapterId });
+    const next = { ...project, activeChapterId: chapterId };
+    onProjectChange(next);
+    scheduleSave({ activeChapterId: chapterId }, next);
   }
 
   return (
@@ -172,14 +208,14 @@ export function StudioShell({
             />
             <span
               className={`hidden sm:inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                runtimeMode === "vercel"
+                isWebMode
                   ? "bg-indigo-50 text-indigo-700"
                   : "bg-slate-100 text-slate-600"
               }`}
             >
               <FolderOpen className="h-3 w-3" />{" "}
-              {runtimeMode === "vercel"
-                ? "웹 모드 (MP4는 PC 로컬 지원)"
+              {isWebMode
+                ? "웹 모드 · 브라우저 저장 (MP4는 PC 로컬)"
                 : "로컬 스튜디오"}
             </span>
           </div>
@@ -269,7 +305,7 @@ export function StudioShell({
         </div>
       </header>
 
-      {/* Active Chapter Selector Bar (visible on Steps 3-5 when chapters exist) */}
+      {/* Active Chapter Selector Bar */}
       {step >= 3 && step <= 5 && availableChapters.length > 0 && (
         <div className="border-b border-indigo-100 bg-indigo-50/50">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-2.5 sm:px-6">
@@ -309,6 +345,7 @@ export function StudioShell({
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
         {step === 1 && (
           <StepPdfChapters
+            runtimeMode={runtimeMode}
             project={project}
             onProjectChange={onProjectChange}
             onSavePatch={savePatchNow}
@@ -341,6 +378,8 @@ export function StudioShell({
 
         {step === 3 && activeChapter && activeEpisode && (
           <StepPromptAssetHub
+            runtimeMode={runtimeMode}
+            assetUrlMap={assetUrlMap}
             project={project}
             chapter={activeChapter}
             episode={activeEpisode}
@@ -352,6 +391,8 @@ export function StudioShell({
 
         {step === 4 && activeChapter && activeEpisode && (
           <StepVideoStudio
+            runtimeMode={runtimeMode}
+            assetUrlMap={assetUrlMap}
             project={project}
             chapter={activeChapter}
             episode={activeEpisode}
@@ -363,6 +404,8 @@ export function StudioShell({
 
         {step === 5 && activeChapter && activeEpisode && (
           <StepVerifyQa
+            runtimeMode={runtimeMode}
+            assetUrlMap={assetUrlMap}
             project={project}
             chapter={activeChapter}
             episode={activeEpisode}
@@ -373,6 +416,8 @@ export function StudioShell({
 
         {step === 6 && (
           <StepWebAppDeploy
+            runtimeMode={runtimeMode}
+            assetUrlMap={assetUrlMap}
             project={project}
             onUpdateWebApp={handleUpdateWebApp}
             onProjectChange={onProjectChange}

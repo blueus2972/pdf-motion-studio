@@ -20,9 +20,12 @@ import type {
 } from "@/types/studio";
 import { TROUBLESHOOTING_ITEMS, VERIFICATION_CHECKLIST } from "@/lib/constants";
 import { buildVerificationPrompt } from "@/lib/prompts";
+import { buildMotionGraphicHtml } from "@/lib/html-motion-builder";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
 
 interface StepVerifyQaProps {
+  runtimeMode: "local" | "vercel";
+  assetUrlMap: Record<string, string>;
   project: StudioProject;
   chapter: ChapterItem;
   episode: EpisodeData;
@@ -31,12 +34,15 @@ interface StepVerifyQaProps {
 }
 
 export function StepVerifyQa({
+  runtimeMode,
+  assetUrlMap,
   project,
   chapter,
   episode,
   onUpdateVerification,
   onNext,
 }: StepVerifyQaProps) {
+  const isWebMode = runtimeMode === "vercel";
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
   const [copiedRecord, setCopiedRecord] = useState(false);
   const [copiedFixId, setCopiedFixId] = useState<number | null>(null);
@@ -44,8 +50,18 @@ export function StepVerifyQa({
   const v = project.verification;
   const voiceAsset = project.assets.find((a) => a.id === episode.voiceAssetId);
   const missingImages = episode.scenes.filter((s) => !s.imageAssetId).length;
-  const htmlPreviewUrl = episode.builtHtmlFile
-    ? `/api/projects/${project.id}/files/${episode.builtHtmlFile}`
+  const htmlPreviewUrl =
+    !isWebMode && episode.builtHtmlFile
+      ? `/api/projects/${project.id}/files/${episode.builtHtmlFile}`
+      : null;
+  const webPreviewHtmlDoc = isWebMode
+    ? buildMotionGraphicHtml({
+        project,
+        chapter,
+        episode,
+        assetBaseUrl: "./",
+        assetUrlMap,
+      })
     : null;
 
   const checkedCount = VERIFICATION_CHECKLIST.filter(
@@ -228,7 +244,17 @@ export function StepVerifyQa({
           </div>
 
           <div className="mt-3 flex flex-1 items-center justify-center rounded-xl bg-slate-950 p-3 min-h-[410px]">
-            {htmlPreviewUrl ? (
+            {webPreviewHtmlDoc ? (
+              <iframe
+                srcDoc={webPreviewHtmlDoc}
+                title="QA Preview"
+                className={`rounded-xl border border-white/15 bg-black transition-all ${
+                  device === "mobile"
+                    ? "h-[460px] w-[260px]"
+                    : "aspect-video w-full"
+                }`}
+              />
+            ) : htmlPreviewUrl ? (
               <iframe
                 src={htmlPreviewUrl}
                 title="QA Preview"
