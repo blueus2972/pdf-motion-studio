@@ -79,6 +79,8 @@ export interface StoryboardScene {
   layout: "hero-bottom" | "split-left" | "split-right" | "quote-center" | "bullet-card";
 }
 
+export type MotionTemplateId = "editorial" | "notebook" | "board";
+
 export interface EpisodeData {
   chapterId: string;
   title: string;
@@ -89,6 +91,7 @@ export interface EpisodeData {
   voiceAssetId?: string;
   bgmAssetId?: string;
   bgmVolume: number; // 0 to 1, default 0.16
+  motionTemplate?: MotionTemplateId;
   htmlMode: "auto" | "custom";
   customHtml: string;
   builtHtmlFile?: string;

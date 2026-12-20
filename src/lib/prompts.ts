@@ -450,3 +450,113 @@ export function rebalanceSceneDurations(
     return { ...scene, durationSec: dur };
   });
 }
+
+
+export function buildAgentMasterPrompt(
+  project: StudioProject,
+  chapter: ChapterItem,
+  episode: EpisodeData,
+  assets: AssetFile[],
+  templateStyle: "notebook" | "board" | "custom"
+): string {
+  const palette = getPaletteInfo(project);
+  const font = getFontInfo(project);
+  const voice = assets.find((a) => a.id === episode.voiceAssetId);
+  const bgm = assets.find((a) => a.id === episode.bgmAssetId);
+
+  const totalSec =
+    voice?.durationSec ||
+    episode.scenes.reduce((acc, s) => acc + s.durationSec, 0) ||
+    project.style.targetDurationSec ||
+    60;
+
+  const styleBlueprint =
+    templateStyle === "notebook"
+      ? [
+          "### 연출 스타일: 3D 탐정 수첩 펼침형 (Choco Detective Notebook 스타일)",
+          "- 고정 1920x1080 `#stage` 배경에 따뜻한 책상 비네트(radial-gradient)와 중앙 `#book`(1700x910, `perspective: 2600px`) 가죽 표지 + 중앙 11개 스프링 링 + 양면 줄노트(`repeating-linear-gradient`) 페이지를 구성한다.",
+          "- 장면 전환은 실제 공책 책장이 넘어가는 3D 회전(`rotateY`) 또는 손그림 돋보기/노란색 `#fill` 대형 펀치 텍스트(220~260px) 전환으로 이어진다.",
+          "- 핵심 문구 주변에는 손그림 SVG 타원/밑줄(`stroke-dasharray` / `stroke-dashoffset` 실시간 드로잉)과 `-4deg` 빨간 잉크 도장(`.stamp`) 효과를 사용한다.",
+          "- 상단에 장면 진행 칸(`.cells`)과 원본 출처 태그(`가이드라인 ${chapter.startPage}~${chapter.endPage}쪽`)를 깔끔히 배치한다.",
+        ].join("\n")
+      : templateStyle === "board"
+      ? [
+          "### 연출 스타일: 2D 가상 카메라 약속판형 (Dolphin Motion Board 스타일)",
+          "- 고정 1920x1080 `#stage` 안에 거대한 2D 보드 `#world`(예: 6400x2640, 굵은 네이비 외곽선 `border: 24px solid #13284A; border-radius: 120px`)를 배치하고, 그 안에 각 장면을 1920x1080 `.cell` 카드로 배열한다.",
+          "- 인트로에서 전체 보드를 조망한 뒤, GSAP 3으로 `#world`의 `transform(translate, scale)`을 부드럽게 패닝·줌인하며 각 카드를 순회한다.",
+          "- 장면 사이 핵심 비트에서는 주인공 뒤에서 노란색 `#fill` 오버레이가 `clip-path: circle(0px at x y)` → `circle(2300px at x y)` 원형 아이리스 와이프로 확장되며 240px 초대형 펀치 키워드(`-webkit-text-stroke` 코믹 외곽선 포함)를 강하게 띄운다.",
+          "- 피날레(`#finale`)에서는 중앙 원형 와이프로 핵심 한 문장과 출처·제작자 크레딧을 마무리한다.",
+        ].join("\n")
+      : [
+          "### 연출 스타일: 커스텀 시네마틱 인포모션",
+          "- 고정 1920x1080 `#stage` 기반의 일관된 촉감형 디자인 시스템(종이 질감, 굵은 일러스트 외곽선, 높은 대비)으로 장면별 공간 연속성이 느껴지는 모션 그래픽을 설계한다.",
+          "- 장면 사이에 `clip-path: circle()` 원형 아이리스 와이프, 손그림 SVG `stroke-dashoffset` 강조, 대형 키네틱 타이포 펀치 비트를 적절히 섞어 리듬감을 만든다.",
+        ].join("\n");
+
+  const sceneSpec = episode.scenes
+    .map((s, idx) => {
+      const img = assets.find((a) => a.id === s.imageAssetId);
+      return [
+        `- 장면 ${idx + 1} (${s.durationSec}초) · 제목: ${s.title}`,
+        `  · 화면 핵심 문구: ${s.headline}`,
+        `  · 강조어: ${s.highlightWords.join(", ") || "없음"}`,
+        `  · 내레이션 대본: ${s.narration}`,
+        `  · 이미지 파일: ${img ? `./assets/${img.relativePath}` : "(직접 SVG 일러스트/아이콘으로 제작)"}`,
+      ].join("\n");
+    })
+    .join("\n");
+
+  const schoolBadge = [
+    project.style.schoolName,
+    project.style.schoolYear ? `${project.style.schoolYear}학년도` : "",
+    project.style.semester,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return [
+    "# Antigravity / Claude Code 모션 그래픽 마스터 제작 지시서",
+    "",
+    "너는 교육용 하이엔드 인포모션 그래픽(1920x1080, GSAP 3 기반) 전문 크리에이티브 개발자야.",
+    "이 폴더의 `brief.json`, `source_chapter.txt`, `assets/` 파일들을 모두 읽고, **`index.html` 단일 파일(또는 self-contained 배포 폴더)**로 방송·연수 수준의 완성도 높은 모션 그래픽 영상을 제작해 줘.",
+    "",
+    "## 1. 프로젝트 기본 정보",
+    `- 제목: ${episode.title || chapter.title}`,
+    `- 원본 출처: ${project.sourcePdf?.filename || project.name} (${chapter.startPage}~${chapter.endPage}쪽)`,
+    `- 대상 청자: ${project.style.audience}`,
+    `- 주인공/마스코트: ${project.style.protagonist || "귀여운 안내 캐릭터"}`,
+    schoolBadge ? `- 학교/시기 표기: ${schoolBadge}` : "",
+    `- 꼭 남길 한 문장: ${episode.oneLineMessage || chapter.summary}`,
+    `- 총 재생 길이: ${totalSec}초 ${voice?.durationSec ? `(실측 음성 파일 길이 ${voice.durationSec}초에 정확히 맞출 것!)` : ""}`,
+    `- 색상 팔레트: 배경 ${palette.bg}, 표면 ${palette.surface}, 글자 ${palette.text}, 강조 ${palette.accent}`,
+    `- 추천 글꼴: ${font.name} (${font.googleFontsHref}) + 디스플레이 포인트 폰트(Jua / Bagel Fat One 등 어울리는 한글 폰트)`,
+    "",
+    styleBlueprint,
+    "",
+    "## 2. 고퀄리티 모션 필수 기술 구현 스펙",
+    "1) **고정 1920x1080 좌표계 스케일링**: `#stage`를 `position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px;`로 고정하고 `window.resize` 시 `translate(-50%, -50%) scale(Math.min(vw/1920, vh/1080))`로 스케일링한다. 어떤 화면 크기에서도 글자 줄바꿈·배치·비율이 절대 깨지지 않아야 한다.",
+    "2) **GSAP 3 마스터 타임라인 (`gsap.timeline({ paused: true })`)**: CDN(`https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/gsap.min.js`)으로 GSAP 3을 불러오고, 모든 애니메이션을 하나의 마스터 타임라인 `masterTl`에 시간(초) 단위로 정밀 배치한다.",
+    "3) **3단 계층 캐릭터 리깅**: 주인공 이미지가 있을 경우 `#hero > .sq > .bob > img` 3중 래퍼로 감싸서 위치 이동(`#hero`), 착지 스쿼시·스트레치(`.sq`, `transform-origin: 50% 95%`), 둥실둥실 부유(`.bob`)를 독립적으로 애니메이션한다. 이미지가 흰 배경이라면 `mix-blend-mode: multiply` 또는 깔끔한 스티커 카드 프레임으로 자연스럽게 어우러지게 처리한다.",
+    "4) **키네틱 타이포그래피**: 핵심 문장은 낱말 단위(`<span class=\"w\">`) 순차 등장, 강조어는 확대·색상 강조·SVG 손그림 동그라미(`stroke-dashoffset`)로 시선을 집중시킨다.",
+    "5) **오디오 완벽 싱크 & 모바일 정책 통과**:",
+    voice
+      ? `   - 음성 파일: \`./assets/${voice.relativePath}\` (${voice.durationSec ?? totalSec}초). 시작 오버레이 클릭 시 audio.play()와 masterTl을 동기화하고, 재생 중 requestAnimationFrame에서 \`masterTl.time(audio.currentTime)\`로 드리프트 없이 싱크를 유지한다.`
+      : "   - 현재 음성 파일이 없으므로 Web Audio API 효과음(부드러운 팝/페이지 넘김 사운드) + 시간 기반 `masterTl` 재생으로 구성한다.",
+    bgm
+      ? `   - 배경음악: \`./assets/${bgm.relativePath}\` (볼륨 ${episode.bgmVolume ?? 0.16} 유지, 마지막 2초 페이드아웃).`
+      : "",
+    "6) **MP4 자동 렌더링 호환 훅 (필수)**:",
+    "   - URL에 `?render=1`이 있으면 `document.body.classList.add('render')`로 시작 화면·버튼·컨트롤을 모두 숨긴다.",
+    "   - `window.__STUDIO_SEEK__ = (sec) => { masterTl.pause(sec); }` 함수를 반드시 노출해 로컬 FFmpeg/Playwright가 100% 정확한 프레임으로 MP4를 뽑을 수 있게 한다.",
+    "7) **자가 검증 (필수)**:",
+    "   - 완성 후 최소 4개 시점(인트로, 중간 장면 2곳, 피날레)을 브라우저에서 직접 렌더링·캡처하여 글자 겹침, 잘림, 오타, 쪽수 오류가 없는지 확인하고 수정한 뒤 완료 보고한다.",
+    "",
+    "## 3. 장면별 대본 및 에셋 매핑",
+    sceneSpec || "(장면이 비어 있습니다. 아래 원문을 6~8개 장면으로 기획해 주세요.)",
+    "",
+    "## 4. 원본 PDF 텍스트 (사실·쪽수·용어 검증 기준 — 임의 창작 금지)",
+    chapter.rawText.slice(0, 6000),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}

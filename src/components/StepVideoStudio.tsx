@@ -13,11 +13,24 @@ import {
   AlertCircle,
   CheckCircle2,
   Upload,
+  Terminal,
+  Package,
+  Copy,
+  Check,
 } from "lucide-react";
-import type { ChapterItem, EpisodeData, StudioProject } from "@/types/studio";
-import { buildCustomHtmlVideoPrompt } from "@/lib/prompts";
+import type {
+  ChapterItem,
+  EpisodeData,
+  MotionTemplateId,
+  StudioProject,
+} from "@/types/studio";
+import {
+  buildAgentMasterPrompt,
+  buildCustomHtmlVideoPrompt,
+} from "@/lib/prompts";
 import { buildMotionGraphicHtml } from "@/lib/html-motion-builder";
 import { idbSaveProject } from "@/lib/browser-store";
+import { downloadAgentWorkspaceKitZip } from "@/lib/agent-kit-exporter";
 import { CopyPromptCard } from "@/components/CopyPromptCard";
 
 interface StepVideoStudioProps {
@@ -50,6 +63,36 @@ export function StepVideoStudio({
   const [previewHtmlDoc, setPreviewHtmlDoc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [showAgentPanel, setShowAgentPanel] = useState(false);
+  const [agentStyle, setAgentStyle] = useState<"notebook" | "board" | "custom">(
+    "notebook"
+  );
+  const [exportingKit, setExportingKit] = useState(false);
+  const [copiedOneLiner, setCopiedOneLiner] = useState(false);
+
+  const activeTemplate: MotionTemplateId =
+    episode.motionTemplate || "editorial";
+
+  async function handleDownloadAgentKit() {
+    setError(null);
+    setExportingKit(true);
+    try {
+      await downloadAgentWorkspaceKitZip({
+        runtimeMode,
+        project,
+        chapter,
+        episode,
+        templateStyle: agentStyle,
+      });
+      setStatusMsg(
+        "안티그래비티 · 클로드코드용 작업 키트 ZIP을 다운로드했습니다!"
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "작업 키트 생성 실패");
+    } finally {
+      setExportingKit(false);
+    }
+  }
 
   async function handleBuildHtml() {
     setError(null);
@@ -188,12 +231,15 @@ export function StepVideoStudio({
           </button>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-3">
           <button
             type="button"
-            onClick={() => onUpdateEpisode({ ...episode, htmlMode: "auto" })}
+            onClick={() => {
+              setShowAgentPanel(false);
+              onUpdateEpisode({ ...episode, htmlMode: "auto" });
+            }}
             className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition cursor-pointer ${
-              episode.htmlMode === "auto"
+              !showAgentPanel && episode.htmlMode === "auto"
                 ? "border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-100"
                 : "border-slate-200 hover:bg-slate-50"
             }`}
@@ -202,21 +248,47 @@ export function StepVideoStudio({
               <Wand2 className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-bold text-slate-900">
-                모드 A · 스튜디오 자동 조립 (추천)
+              <div className="text-xs font-extrabold text-slate-900">
+                모드 A · 스튜디오 자동 조립
               </div>
-              <p className="mt-0.5 text-xs text-slate-600">
-                3단계에서 모은 장면·이미지·음성·BGM과 2단계 스타일(팔레트·글꼴·비율)로
-                깨짐 없는 모션 그래픽 HTML을 1초 만에 자동 생성합니다.
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                탐정 수첩형 · 가상 카메라 보드형 · 에디토리얼 3종 시네마틱
+                템플릿으로 1초 만에 자동 생성
               </p>
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => onUpdateEpisode({ ...episode, htmlMode: "custom" })}
+            onClick={() => setShowAgentPanel(true)}
             className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition cursor-pointer ${
-              episode.htmlMode === "custom"
+              showAgentPanel
+                ? "border-amber-500 bg-amber-50/60 ring-2 ring-amber-100"
+                : "border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-600 text-white">
+              <Terminal className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-xs font-extrabold text-slate-900">
+                모드 B · 안티그래비티 / 클로드코드 제작
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                초코 탐정·돌고래 수준의 최상급 맞춤 GSAP 모션 그래픽을 코딩
+                에이전트로 제작 (작업 키트 ZIP 제공)
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowAgentPanel(false);
+              onUpdateEpisode({ ...episode, htmlMode: "custom" });
+            }}
+            className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition cursor-pointer ${
+              !showAgentPanel && episode.htmlMode === "custom"
                 ? "border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-100"
                 : "border-slate-200 hover:bg-slate-50"
             }`}
@@ -225,18 +297,189 @@ export function StepVideoStudio({
               <Code2 className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-bold text-slate-900">
-                모드 B · Claude / Gemini 생성 HTML 가져오기
+              <div className="text-xs font-extrabold text-slate-900">
+                모드 C · 완성된 HTML 가져오기
               </div>
-              <p className="mt-0.5 text-xs text-slate-600">
-                더 개성 있는 맞춤 연출이 필요할 때 프롬프트를 복사해 AI가 만든
-                단일 HTML 코드를 붙여넣고 MP4로 변환합니다.
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                안티그래비티·클로드코드·Gemini가 만든 단일 HTML을 붙여넣어
+                미리보기·MP4 변환·상영관에 탑재
               </p>
             </div>
           </button>
         </div>
 
-        {episode.htmlMode === "custom" && (
+        {/* Mode A: Cinematic Template Picker */}
+        {!showAgentPanel && episode.htmlMode === "auto" && (
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+            <div className="text-xs font-extrabold text-slate-800">
+              시네마틱 모션 그래픽 템플릿 선택 (선택 후 아래 &lsquo;HTML 생성 /
+              새로고침&rsquo; 클릭)
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              {[
+                {
+                  id: "notebook" as MotionTemplateId,
+                  badge: "초코 탐정 스타일",
+                  title: "📓 탐정 수첩 펼침형",
+                  desc: "3D 스프링 공책, 줄노트, 책장 넘김, SVG 빨간 손그림 동그라미, 도장 스탬프, 캐릭터 바운스",
+                },
+                {
+                  id: "board" as MotionTemplateId,
+                  badge: "돌고래 약속판 스타일",
+                  title: "🐬 가상 카메라 보드형",
+                  desc: "2D 대형 보드 줌인·패닝, 장면 전환 원형 아이리스 와이프, 초대형 코믹 아웃라인 펀치 타이틀",
+                },
+                {
+                  id: "editorial" as MotionTemplateId,
+                  badge: "모던 슬라이드",
+                  title: "✨ 에디토리얼 모던형",
+                  desc: "2단계 팔레트·글꼴 조합을 깔끔하게 반영하는 정돈된 정보 카드와 형광펜 강조",
+                },
+              ].map((tpl) => {
+                const active = activeTemplate === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateEpisode({ ...episode, motionTemplate: tpl.id })
+                    }
+                    className={`rounded-xl border p-3 text-left transition cursor-pointer ${
+                      active
+                        ? "border-indigo-600 bg-white ring-2 ring-indigo-100 shadow-xs"
+                        : "border-slate-200 bg-white/70 hover:bg-white"
+                    }`}
+                  >
+                    <span className="inline-block rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                      {tpl.badge}
+                    </span>
+                    <div className="mt-1 text-xs font-extrabold text-slate-900">
+                      {tpl.title}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-snug text-slate-500">
+                      {tpl.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Mode B: Antigravity / Claude Code High-End Workspace Kit */}
+        {showAgentPanel && (
+          <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/40 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  안티그래비티 · 클로드코드 하이엔드 모션 그래픽 제작 키트
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  웹앱 템플릿을 넘어 <strong>초코 탐정 / 돌고래 약속판</strong>{" "}
+                  수준의 맞춤형 GSAP 3 애니메이션·커스텀 SVG·0.1초 음성 싱크를
+                  만들고 싶을 때 사용하세요. 아래 작업 키트 ZIP을 받아 압축을
+                  푼 뒤, 안티그래비티나 클로드코드에서 폴더를 열고 한 줄만
+                  입력하면 완성됩니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={exportingKit}
+                onClick={() => void handleDownloadAgentKit()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+              >
+                {exportingKit ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Package className="h-4 w-4" />
+                )}
+                작업 키트 ZIP 다운로드 (프롬프트 + 모든 에셋 포함)
+              </button>
+            </div>
+
+            {/* Style picker for Agent */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-700">
+                목표 연출 스타일:
+              </span>
+              {[
+                { id: "notebook" as const, label: "📓 3D 탐정 수첩형 (초코)" },
+                { id: "board" as const, label: "🐬 2D 가상 카메라 보드형 (돌고래)" },
+                { id: "custom" as const, label: "🎨 자유 시네마틱 연출" },
+              ].map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setAgentStyle(st.id)}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                    agentStyle === st.id
+                      ? "bg-slate-900 text-white"
+                      : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+
+            {/* 1-Line Command for Antigravity / Claude Code */}
+            <div className="rounded-xl border border-amber-200 bg-white p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900">
+                  압축 푼 폴더를 안티그래비티 / 클로드코드에서 열고 입력할 한 줄
+                  명령
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const cmd =
+                      "PROMPT_FOR_AGENT.md 파일을 읽고 assets/ 안의 이미지·음성·음악을 연결해서 index.html 모션 그래픽을 완성해 줘. 완성 후 브라우저에서 4개 이상 장면을 확인해 글자 겹침·오타·오디오 싱크를 검증하고 수정해 줘.";
+                    await navigator.clipboard.writeText(cmd);
+                    setCopiedOneLiner(true);
+                    setTimeout(() => setCopiedOneLiner(false), 1800);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                    copiedOneLiner
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-900 text-white hover:bg-slate-800"
+                  }`}
+                >
+                  {copiedOneLiner ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" /> 복사됨
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" /> 실행 명령 복사
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="rounded-lg bg-slate-50 p-2.5 font-mono text-xs text-slate-700">
+                PROMPT_FOR_AGENT.md 파일을 읽고 assets/ 안의 이미지·음성·음악을
+                연결해서 index.html 모션 그래픽을 완성해 줘. 완성 후 브라우저에서
+                4개 이상 장면을 확인해 글자 겹침·오타·오디오 싱크를 검증하고
+                수정해 줘.
+              </p>
+            </div>
+
+            <CopyPromptCard
+              title="안티그래비티 · 클로드코드 전용 마스터 프롬프트 (ZIP 안의 PROMPT_FOR_AGENT.md와 동일)"
+              badge="GSAP 3 · 1920x1080"
+              subtitle="ZIP 없이 채팅창에 바로 붙여넣어 쓸 수도 있습니다. 완성된 index.html은 모드 C에서 가져오세요."
+              prompt={buildAgentMasterPrompt(
+                project,
+                chapter,
+                episode,
+                project.assets,
+                agentStyle
+              )}
+              defaultCollapsed
+            />
+          </div>
+        )}
+
+        {!showAgentPanel && episode.htmlMode === "custom" && (
           <div className="space-y-4 pt-2">
             <CopyPromptCard
               title="맞춤 HTML 모션 그래픽 생성 프롬프트 (실측 음성 길이·에셋 경로 자동 포함)"
